@@ -1,465 +1,464 @@
-use crate::{config::*, utils::run_prog};
+use crate::{board, config::*, utils};
 use postcard::to_io;
-use regex::Regex;
+use serde::Deserialize;
+use std::env;
+use std::fs::{File, OpenOptions, create_dir_all, read_dir};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{self, BufRead, BufReader, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::str::from_utf8;
-use std::{
-    fs::{read_dir, symlink_metadata, OpenOptions},
-    io::Write,
-};
+use std::process::{Command, Stdio};
 use tempfile::NamedTempFile;
 
-static TARGET: &str = "aarch64-unknown-none-softfloat";
-
-fn has_manifest(path: &Path) -> std::io::Result<bool> {
-    for entry in read_dir(path)? {
-        let entry = entry?;
-        let path = entry.path();
-
-        if path.is_file()
-            && let Some(name) = path.file_name()
-            && name == "Cargo.toml"
-        {
-            return Ok(true);
-        }
-    }
-
-    Ok(false)
+struct Build<'a> {
+    config: &'a BuildScript,
+    board: &'static board::Board,
+    output: PathBuf,
+    _lock: File,
 }
 
-fn find_manifest_dir<P: AsRef<Path>>(
-    dir: P,
-    target: &str,
-    results: &mut Vec<PathBuf>,
-) -> std::io::Result<()> {
-    for entry in read_dir(dir)? {
-        let entry = entry?;
+impl<'a> Build<'a> {
+    fn new(config: &'a BuildScript, mode: &str) -> Result<Self, String> {
+        let board = board::find(&config.board)?;
+        let mut hash = DefaultHasher::new();
+
+        config.path.hash(&mut hash);
+
+        let name = config.path.file_stem().unwrap().to_string_lossy();
+        let output = Path::new(env!("CARGO_TARGET_DIR"))
+            .join("xtask")
+            .join(format!("{name}-{:016x}", hash.finish()))
+            .join(&config.board)
+            .join(mode);
+
+        create_dir_all(&output)
+            .map_err(|err| format!("Could not create {}: {err}", output.display()))?;
+
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(output.join(".lock"))
+            .map_err(|err| format!("Could not open build lock in {}: {err}", output.display()))?;
+
+        info!("Acquiring build lock for {}", output.display());
+        lock.lock()
+            .map_err(|err| format!("Could not lock {}: {err}", output.display()))?;
+
+        Ok(Self {
+            config,
+            board,
+            output,
+            _lock: lock,
+        })
+    }
+
+    fn binary(&self, name: &str) -> PathBuf {
+        self.output
+            .join("cargo")
+            .join(self.board.target)
+            .join("debug")
+            .join(name)
+    }
+
+    fn cargo(&self, command: &str, manifest: &Path) -> Command {
+        let mut cargo = cargo(command, manifest);
+
+        cargo
+            .arg("--target-dir")
+            .arg(self.output.join("cargo"))
+            .args(["--target", self.board.target])
+            .env("BOARD_TYPE", &self.config.board)
+            .env("CPIO_PATH", self.output.join("archive.cpio"))
+            .env("KERNEL_LINKER_SCRIPT", self.board.kernel_linker_script);
+
+        cargo
+    }
+}
+
+fn visit_dirs<F: FnMut(&Path) -> Result<(), String>>(dir: &Path, f: &mut F) -> Result<(), String> {
+    let entries = read_dir(dir)
+        .map_err(|err| format!("Could not read directory {}: {err}", dir.display()))?;
+
+    for entry in entries {
+        let entry =
+            entry.map_err(|err| format!("Could not read directory {}: {err}", dir.display()))?;
+
+        if matches!(entry.file_name().to_str(), Some(".git" | "target")) {
+            continue;
+        }
+
         let path = entry.path();
+        let kind = entry
+            .file_type()
+            .map_err(|err| format!("Could not inspect {}: {err}", path.display()))?;
 
-        if path.is_dir() {
-            if let Some(name) = path.file_name()
-                && name == target
-                && has_manifest(&path)?
-            {
-                results.push(path.clone());
-            }
-
-            let metadata = symlink_metadata(&path)?;
-            if !metadata.file_type().is_symlink() {
-                find_manifest_dir(&path, target, results)?;
-            }
+        if kind.is_dir() {
+            f(&path)?;
+            visit_dirs(&path, f)?;
+        } else if kind.is_symlink() && path.is_dir() {
+            f(&path)?;
         }
     }
+
     Ok(())
 }
 
-fn find_root_of<S: AsRef<str> + std::fmt::Display>(name: S) -> String {
-    let mut res = vec![];
+fn cargo(command: &str, manifest: &Path) -> Command {
+    let mut cargo = Command::new("cargo");
 
-    find_manifest_dir(env!("CARGO_WORKSPACE_DIR"), name.as_ref(), &mut res).unwrap();
+    cargo.arg(command).arg("--manifest-path").arg(manifest);
 
-    if res.len() == 1 {
-        res[0].as_os_str().to_str().unwrap().to_owned()
-    } else if res.len() > 1 {
-        panic!("There are multiply {name} packages {:?}", res)
-    } else {
-        panic!("There is no {name} package")
-    }
+    cargo
 }
 
-fn find_manifest_of<S: AsRef<str> + std::fmt::Display>(name: S) -> String {
-    format!("{}/Cargo.toml", find_root_of(name))
+fn build_component_with_manifest(comp: &Component, build: &Build) -> Result<(), String> {
+    build_component(&comp.name, &comp.manifest, build, "build")?;
+
+    let tmpfile = NamedTempFile::new().map_err(|err| {
+        format!(
+            "Could not create a temporary manifest for {}: {err}",
+            comp.name
+        )
+    })?;
+    let mut section = std::ffi::OsString::from(".manifest=");
+    let mut objcopy = Command::new("llvm-objcopy");
+
+    to_io(comp, tmpfile.as_file())
+        .map_err(|err| format!("Could not serialize manifest for {}: {err}", comp.name))?;
+    section.push(tmpfile.path());
+    objcopy
+        .arg("--add-section")
+        .arg(section)
+        .args(["--set-section-flags", ".manifest=noload,readonly"])
+        .arg(build.binary(&comp.name));
+
+    utils::run(&mut objcopy)
 }
 
-fn for_each_manifest<F: Fn(&Path)>(f: F) -> std::io::Result<()> {
-    fn for_each_manifest_impl<P: AsRef<Path>, F: Fn(&Path)>(p: P, f: &F) -> std::io::Result<()> {
-        for entry in read_dir(p)? {
-            let entry = entry?;
-            let path = entry.path();
-
-            if path.is_dir() && has_manifest(&path)? {
-                let mut path = path.clone();
-
-                path.push("Cargo.toml");
-                f(&path);
-            }
-
-            if path.is_dir() {
-                let metadata = symlink_metadata(&path)?;
-                if !metadata.file_type().is_symlink() {
-                    for_each_manifest_impl(&path, f)?;
-                }
-            }
-        }
-
-        Ok(())
-    }
-
-    for_each_manifest_impl(env!("CARGO_WORKSPACE_DIR"), &f)
-}
-
-fn binary(name: &str) -> String {
-    format!(
-        "{}{}{}{}{name}",
-        env!("CARGO_WORKSPACE_DIR"),
-        "/target/",
-        TARGET,
-        "/debug/",
-    )
-}
-
-fn loader_binary() -> String {
-    format!(
-        "{}{}{}{}loader.bin",
-        env!("CARGO_WORKSPACE_DIR"),
-        "/target/",
-        TARGET,
-        "/debug/",
-    )
-}
-
-fn build_component_with_manifest(
-    comp: &Component,
-    b: &BuildScript,
-    command: &str,
-) -> Result<(), String> {
-    // Build the binary
-    build_component(&comp.name, b, command)?;
-
-    // Append the serialized component manifest
-    let bin = binary(&comp.name);
-    let tmpfile = NamedTempFile::new().unwrap();
-    let (tmpfile, path) = tmpfile.into_parts();
-    let path_buf = path.to_path_buf();
-    let path = path_buf.to_str().unwrap();
-
-    // Serialize manifest
-    to_io(comp, tmpfile).unwrap();
-
-    // Add to to section
-    let exit = run_prog(
-        "llvm-objcopy",
-        &[
-            "--add-section",
-            &format!(".manifest={path}"),
-            "--set-section-flags",
-            ".manifest=noload,readonly",
-            &bin,
-            &bin,
-        ],
-        None,
-        None,
-        None,
-        None,
-    )?;
-
-    if exit.success() {
-        Ok(())
-    } else {
-        Err(String::from("Command failed"))
-    }
-}
-
-fn absolutize_rust_error(line: &str, cwd: &str) -> Option<String> {
+fn absolutize_rust_error(line: &str, cwd: &Path) -> Option<String> {
     const MARKER: &str = "--> ";
 
-    let marker_pos = line.find(MARKER)?;
-    let location = &line[marker_pos + MARKER.len()..];
+    let marker_end = line.find(MARKER)? + MARKER.len();
+    let mut path_start = marker_end;
 
+    // Rustc can reset the marker's color before printing the filename.
+    while line[path_start..].starts_with("\x1b[") {
+        path_start += line[path_start..].find('m')? + 1;
+    }
+
+    let location = line[path_start..].trim_end();
     let (path_and_line, column) = location.rsplit_once(':')?;
     let (path, row) = path_and_line.rsplit_once(':')?;
 
-    // Ensure the final two components really are line and column numbers.
     row.parse::<usize>().ok()?;
     column.parse::<usize>().ok()?;
 
-    let absolute = format!("{cwd}/{path}");
-    let prefix = &line[..marker_pos + MARKER.len()];
-
-    Some(format!("{prefix}{absolute}:{row}:{column}"))
-}
-
-pub fn run_cargo_build(
-    command: &str,
-    name: &str,
-    opt_level: &str,
-    board: &str,
-) -> Result<(), String> {
-    let mut local_stderr = vec![];
-
-    let exit = run_prog(
-        "cargo",
-        &[
-            command,
-            "--manifest-path",
-            &find_manifest_of(name),
-            "--target",
-            TARGET,
-            "--color=always",
-            "--quiet",
-        ],
-        None,
-        None,
-        Some(&mut local_stderr),
-        Some(&[
-            ("BOARD_TYPE", board),
-            (
-                "RUSTFLAGS",
-                &format!("-C force-frame-pointers {opt_level} -C debug-assertions"),
-            ),
-            ("CARGO_TARGET_DIR", env!("CARGO_TARGET_DIR")),
-        ]),
-    )?;
-
-    // Cargo prints a lot of stuff to stderr for some reason, but I like to perverse warnings
-    // during build
-    let err = String::from_utf8(local_stderr.clone()).unwrap();
-    let cwd = find_root_of(name);
-
-    for line in err.lines() {
-        eprintln!(
-            "{}",
-            absolutize_rust_error(line, &cwd).unwrap_or(line.to_string())
-        );
+    if Path::new(path).is_absolute() {
+        return None;
     }
 
-    if exit.success() {
-        Ok(())
-    } else {
-        Err(String::from("Command failed"))
-    }
+    Some(format!(
+        "{}{}{}",
+        &line[..path_start],
+        cwd.join(path).display(),
+        &line[path_start + path.len()..]
+    ))
 }
 
-fn build_component(name: &str, b: &BuildScript, command: &str) -> Result<(), String> {
-    info!("[INFO]     Building {:?}...", name);
+fn stream_diagnostics<R: io::Read>(stderr: R, cwd: &Path) -> io::Result<()> {
+    let mut reader = BufReader::new(stderr);
+    let mut output = io::stderr().lock();
+    let mut line = Vec::new();
 
-    let opt_level = if let Some(ref lvl) = b.opt_level {
-        format!("-C opt-level={}", lvl)
-    } else {
-        String::new()
-    };
+    while reader.read_until(b'\n', &mut line)? != 0 {
+        if let Some(absolute) = std::str::from_utf8(&line)
+            .ok()
+            .and_then(|line| absolutize_rust_error(line, cwd))
+        {
+            output.write_all(absolute.as_bytes())?;
+        } else {
+            output.write_all(&line)?;
+        }
 
-    run_cargo_build(command, name, &opt_level, &b.board)
-}
-
-// Returns path to kernel
-fn build_test_kernel() -> Result<String, String> {
-    let mut stdout = vec![];
-    let regex = Regex::new(r".*Executable.*unittests.*\((.*)\)").unwrap();
-
-    info!("[INFO]     Builing test kernel...");
-
-    run_prog(
-        "cargo",
-        &[
-            "test",
-            "--no-run",
-            "--manifest-path",
-            &find_manifest_of("kernel"),
-            "--target",
-            TARGET,
-            "--color=always",
-        ],
-        None,
-        None,
-        Some(&mut stdout),
-        Some(&[("RUSTFLAGS", "-C force-frame-pointers")]),
-    )?;
-
-    let string = from_utf8(stdout.as_slice()).unwrap().to_owned();
-    let kernel_name = regex
-        .captures(&string)
-        .unwrap()
-        .get(1)
-        .unwrap()
-        .as_str()
-        .to_owned();
-
-    Ok(format!("{}{kernel_name}", env!("CARGO_WORKSPACE_DIR"),))
-}
-
-fn build_loader(kernel: String) -> Result<(), String> {
-    info!("[INFO]     Building loader...");
-
-    // Do not raise opt level here, since for some reason rust generates weird ASM for linker var
-    // access
-    let err = run_prog(
-        "cargo",
-        &[
-            "build",
-            "--manifest-path",
-            &find_manifest_of("loader"),
-            "--target",
-            TARGET,
-            "--color=always",
-            "--quiet",
-            "-Z",
-            "build-std=core",
-        ],
-        None,
-        None,
-        None,
-        Some(&[
-            (
-                "RUSTFLAGS",
-                "-C relocation-model=pie -C code-model=small -C debug-assertions",
-            ),
-            ("KERNEL_PATH", &kernel),
-            ("INIT_TASK_PATH", &binary("roottask")),
-        ]),
-    )?;
-
-    if !err.success() {
-        return Err(String::from("Command failed"));
+        line.clear();
     }
-
-    let err = run_prog(
-        "llvm-objcopy",
-        &[
-            "-O",
-            "binary",
-            &binary("loader"),
-            &format!("{}.bin", binary("loader")),
-        ],
-        None,
-        None,
-        None,
-        None,
-    )?;
-
-    if err.success() {
-        Ok(())
-    } else {
-        Err(String::from("Command failed"))
-    }
-}
-
-pub fn prepare_cpio(b: &Vec<Component>, to: &str) -> Result<(), String> {
-    let mut files = Vec::with_capacity(b.len() - 1);
-
-    for c in b {
-        files.push(binary(c.name.as_str()));
-    }
-
-    let mut out = Vec::new();
-
-    run_prog(
-        "cpio",
-        &["-oc"],
-        Some(
-            files
-                .iter()
-                .fold(String::new(), |mut s: String, x: &String| {
-                    s.push_str(format!("{x}\n").as_str());
-                    s
-                })
-                .as_bytes(),
-        ),
-        Some(&mut out),
-        None,
-        None,
-    )?;
-
-    let mut file = OpenOptions::new()
-        .truncate(true)
-        .write(true)
-        .create(true)
-        .open(to)
-        .map_err(|_| String::from("Failed to create file cpio"))?;
-
-    file.write(out.as_slice())
-        .map_err(|x| format!("Failed to write to file: {x}"))?;
 
     Ok(())
 }
 
-pub fn build(c: &BuildScript) -> Result<(), String> {
-    build_impl(c, "build")
-}
+fn build_component(
+    name: &str,
+    manifest: &Path,
+    build: &Build,
+    command: &str,
+) -> Result<(), String> {
+    info!("Running cargo {command} for {name}");
 
-pub fn test() -> Result<(), String> {
-    let kernel_name = build_test_kernel()?;
-    build_loader(kernel_name)?;
+    let opt_level = if let Some(ref lvl) = build.config.opt_level {
+        format!(" -C opt-level={lvl}")
+    } else {
+        String::new()
+    };
+    let mut cargo = build.cargo(command, manifest);
 
-    run_impl(false, None)
-}
+    cargo
+        .args(["--bin", name])
+        .env(
+            "RUSTFLAGS",
+            format!("-C force-frame-pointers -C debug-assertions{opt_level}"),
+        )
+        .stderr(Stdio::piped());
 
-fn build_impl(c: &BuildScript, command: &str) -> Result<(), String> {
-    for comp in &c.component {
-        build_component_with_manifest(comp, c, command)?;
+    if io::stderr().is_terminal() && env::var_os("CARGO_TERM_COLOR").is_none() {
+        cargo.arg("--color=always");
     }
 
-    prepare_cpio(&c.component, "/tmp/archive.cpio")?;
-    build_component("roottask", c, command)?;
+    let mut child = utils::spawn(&mut cargo)?;
+    let diagnostics = stream_diagnostics(
+        child.stderr.take().expect("Cargo stderr is piped"),
+        manifest.parent().expect("manifest has a parent directory"),
+    );
 
-    build_component("kernel", c, command)?;
-    build_loader(binary("kernel"))
+    utils::wait(&cargo, &mut child)?;
+    diagnostics.map_err(|err| format!("Could not stream Cargo diagnostics for {name}: {err}"))
 }
 
-fn run_impl(gdb: bool, c: Option<&BuildScript>) -> Result<(), String> {
-    info!("[INFO]     Running example...");
-    let bin = loader_binary();
-    let mut args = vec![
-        "-machine",
-        "virt,gic-version=3",
-        "-m",
-        "2G",
-        "-cpu",
-        "cortex-a53",
-        "-nographic",
-        "-kernel",
-        &bin,
-    ];
-
-    if let Some(c) = c
-        && let Some(extra) = &c.extra_qemu_args
-    {
-        args.extend_from_slice(&extra.split_whitespace().collect::<Vec<_>>());
+fn build_test_kernel(build: &Build) -> Result<PathBuf, String> {
+    #[derive(Deserialize)]
+    struct Artifact {
+        reason: String,
+        manifest_path: PathBuf,
+        executable: Option<PathBuf>,
     }
+
+    info!("Building kernel tests");
+
+    let manifest = Path::new(env!("CARGO_WORKSPACE_DIR")).join("kernel/Cargo.toml");
+    let mut cargo = build.cargo("test", &manifest);
+
+    cargo
+        .args([
+            "--no-run",
+            "--bin",
+            "kernel",
+            "--message-format=json-render-diagnostics",
+        ])
+        .env("RUSTFLAGS", "-C force-frame-pointers")
+        .stderr(Stdio::inherit());
+
+    let output = cargo
+        .output()
+        .map_err(|err| format!("Could not run {}: {err}", utils::command_line(&cargo)))?;
+
+    utils::check_status(&cargo, output.status)?;
+
+    for line in output.stdout.split(|&byte| byte == b'\n') {
+        if let Ok(artifact) = serde_json::from_slice::<Artifact>(line)
+            && artifact.reason == "compiler-artifact"
+            && artifact.manifest_path == manifest
+            && let Some(path) = artifact.executable
+        {
+            return Ok(path);
+        }
+    }
+
+    Err(format!(
+        "Cargo did not report a test executable for {}",
+        manifest.display()
+    ))
+}
+
+fn build_loader(kernel: &Path, build: &Build) -> Result<(), String> {
+    info!("Building loader");
+
+    let manifest = Path::new(env!("CARGO_WORKSPACE_DIR")).join("loader/Cargo.toml");
+    let mut cargo = build.cargo("build", &manifest);
+    let mut objcopy = Command::new("llvm-objcopy");
+
+    // The loader's linker variable access depends on this code model.
+    cargo
+        .args(["-Z", "build-std=core"])
+        .env("RUSTFLAGS", build.board.loader_rustflags)
+        .env("CLANG_TARGET", build.board.clang_target)
+        .env("LOADER_ASM", build.board.loader_asm)
+        .env("LOADER_LINKER_SCRIPT", build.board.loader_linker_script)
+        .env("KERNEL_PATH", kernel)
+        .env("INIT_TASK_PATH", build.binary("roottask"));
+    utils::run(&mut cargo)?;
+
+    objcopy
+        .args(["-O", "binary"])
+        .arg(build.binary("loader"))
+        .arg(build.output.join("loader.bin"));
+    utils::run(&mut objcopy)?;
+
+    info!(
+        "Boot image written to {}",
+        build.output.join("loader.bin").display()
+    );
+    Ok(())
+}
+
+fn prepare_cpio(build: &Build) -> Result<(), String> {
+    let components = &build.config.component;
+    let destination = build.output.join("archive.cpio");
+
+    info!(
+        "Packaging {} components into {}",
+        components.len(),
+        destination.display()
+    );
+
+    let dir = destination
+        .parent()
+        .expect("archive has a parent directory");
+    let archive = NamedTempFile::new_in(dir).map_err(|err| {
+        format!(
+            "Could not create a temporary archive in {}: {err}",
+            dir.display()
+        )
+    })?;
+    let output = archive
+        .reopen()
+        .map_err(|err| format!("Could not open {}: {err}", archive.path().display()))?;
+    let mut files = String::new();
+    let mut cpio = Command::new("cpio");
+
+    for comp in components {
+        files.push_str(format!("{}\n", build.binary(&comp.name).display()).as_str());
+    }
+
+    cpio.arg("-oc").stdin(Stdio::piped()).stdout(output);
+
+    let mut child = utils::spawn(&mut cpio)?;
+    let mut stdin = child.stdin.take().expect("cpio stdin is piped");
+    let write_result = stdin.write_all(files.as_bytes());
+
+    drop(stdin);
+    utils::wait(&cpio, &mut child)?;
+    write_result.map_err(|err| format!("Could not send the file list to cpio: {err}"))?;
+    archive
+        .persist(&destination)
+        .map_err(|err| format!("Could not save {}: {err}", destination.display()))?;
+
+    Ok(())
+}
+
+fn build_userspace(build: &Build, command: &str) -> Result<(), String> {
+    for comp in &build.config.component {
+        if command == "clippy" {
+            build_component(&comp.name, &comp.manifest, build, command)?;
+        }
+
+        build_component_with_manifest(comp, build)?;
+    }
+
+    prepare_cpio(build)?;
+    build_component(
+        "roottask",
+        &Path::new(env!("CARGO_WORKSPACE_DIR")).join("userspace/services/roottask/Cargo.toml"),
+        build,
+        command,
+    )
+}
+
+pub fn build(config: &BuildScript) -> Result<(), String> {
+    let build = Build::new(config, "build")?;
+
+    build_impl(&build)
+}
+
+fn build_impl(build: &Build) -> Result<(), String> {
+    let config = build.config;
+
+    info!("Building {}", config.name);
+
+    build_userspace(build, "build")?;
+    build_component(
+        "kernel",
+        &Path::new(env!("CARGO_WORKSPACE_DIR")).join("kernel/Cargo.toml"),
+        build,
+        "build",
+    )?;
+    build_loader(&build.binary("kernel"), build)
+}
+
+pub fn clippy(config: &BuildScript) -> Result<(), String> {
+    let build = Build::new(config, "build")?;
+
+    info!("Checking {}", config.name);
+
+    build_userspace(&build, "clippy")?;
+    build_component(
+        "kernel",
+        &Path::new(env!("CARGO_WORKSPACE_DIR")).join("kernel/Cargo.toml"),
+        &build,
+        "clippy",
+    )
+}
+
+pub fn test(config: &BuildScript) -> Result<(), String> {
+    let build = Build::new(config, "test")?;
+    let kernel = build_test_kernel(&build)?;
+
+    build_userspace(&build, "build")?;
+    build_loader(&kernel, &build)?;
+
+    run_qemu(
+        &build,
+        None,
+        &["-semihosting-config", "enable=on,target=native"],
+    )
+}
+
+fn run_qemu(build: &Build, extra: Option<&str>, options: &[&str]) -> Result<(), String> {
+    let executable = if let Some(qemu) = env::var_os("QEMU") {
+        qemu
+    } else {
+        build.board.qemu.into()
+    };
+    let mut qemu = Command::new(executable);
+
+    qemu.args(build.board.qemu_args)
+        .arg("-kernel")
+        .arg(build.output.join("loader.bin"));
+
+    if let Some(extra) = extra {
+        qemu.args(extra.split_whitespace());
+    }
+
+    qemu.args(options);
+    info!("Starting QEMU: {}", utils::command_line(&qemu));
+
+    utils::run(&mut qemu)
+}
+
+pub fn run(config: &BuildScript, gdb: bool) -> Result<(), String> {
+    let build = Build::new(config, "build")?;
+    let mut options = Vec::new();
+
+    build_impl(&build)?;
 
     if gdb {
-        args.extend_from_slice(&["-s", "-S"]);
+        info!("QEMU will wait for GDB on port 1234 before booting");
+        options.extend(["-s", "-S"]);
     }
 
-    info!("qemu-system-aarch64 {}", args.join(" "));
-    let exit = run_prog(
-        "/home/paskripkin/Documents/git/qemu/build/qemu-system-aarch64",
-        args.as_slice(),
-        None,
-        None,
-        None,
-        None,
-    )?;
+    run_qemu(&build, config.extra_qemu_args.as_deref(), &options)
+}
 
-    if exit.success() {
+pub fn fmt() -> Result<(), String> {
+    visit_dirs(Path::new(env!("CARGO_WORKSPACE_DIR")), &mut |dir| {
+        let manifest = dir.join("Cargo.toml");
+
+        if manifest.is_file() {
+            let mut cargo = cargo("fmt", &manifest);
+
+            info!("Formatting {}", manifest.display());
+            utils::run(&mut cargo)?;
+        }
+
         Ok(())
-    } else {
-        Err(String::from("Command failed"))
-    }
-}
-
-pub fn run(c: BuildScript, gdb: bool) -> Result<(), String> {
-    build(&c)?;
-    run_impl(gdb, Some(&c))
-}
-
-pub fn clippy(c: BuildScript) -> Result<(), String> {
-    build_impl(&c, "clippy")
-}
-
-pub fn fmt() -> Result<(), ()> {
-    for_each_manifest(|path| {
-        let exit = run_prog(
-            "cargo",
-            &["fmt", "--manifest-path", path.as_os_str().to_str().unwrap()],
-            None,
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-
-        assert!(exit.success());
     })
-    .map_err(|_| ())
 }

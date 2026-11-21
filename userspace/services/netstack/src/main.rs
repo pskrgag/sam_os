@@ -1,6 +1,5 @@
 #![no_std]
 #![no_main]
-#![feature(variant_count)]
 
 use alloc::sync::Arc;
 use bindings_NameServer::NameServer;

@@ -1,6 +1,4 @@
 #![no_std]
-#![feature(allocator_api)]
-#![feature(slice_ptr_get)]
 #![feature(variant_count)]
 
 extern crate static_assertions;

@@ -6,7 +6,7 @@ use libc::{handle::Handle, task::Task};
 use rokio::port::Port;
 use rtl::error::ErrorType;
 
-static CPIO: &[u8] = include_bytes!("/tmp/archive.cpio");
+static CPIO: &[u8] = include_bytes!(env!("CPIO_PATH"));
 
 mod handle_table;
 mod roottask;

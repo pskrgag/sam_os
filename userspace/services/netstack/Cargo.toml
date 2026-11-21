@@ -13,9 +13,7 @@ hal = { path = "../../../hal/" }
 postcard = { version = "1.1.3", features = ["alloc", "experimental-derive"] }
 heapless = "0.7"
 serde = { version = "1", default-features = false  }
-cpio_reader = "0.1.2"
 rokio = { path = "../../libs/rokio" }
-downcast-rs = { version = "2.0.1", default-features = false }
 bitmask = { git = "https://github.com/pskrgag/bitmask.git", default-features = false }
 async-trait = "0.1.89"
 adt = { path = "../../../adt" }

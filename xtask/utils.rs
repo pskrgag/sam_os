@@ -1,67 +1,39 @@
-use std::{
-    io::{Read, Write},
-    process::{Command, ExitStatus, Stdio},
-};
+use std::process::{Child, Command, ExitStatus};
 
-pub fn run_prog(
-    name: &str,
-    args: &[&str],
-    stdin: Option<&[u8]>,
-    stdout: Option<&mut Vec<u8>>,
-    stderr: Option<&mut Vec<u8>>,
-    env: Option<&[(&str, &str)]>,
-) -> Result<ExitStatus, String> {
-    let mut child = Command::new(name);
-    let mut child = child.args(args).stderr(Stdio::piped());
+pub fn command_line(command: &Command) -> String {
+    let mut args = vec![format!("{:?}", command.get_program())];
 
-    if stdin.is_some() {
-        child = child.stdin(Stdio::piped());
+    for arg in command.get_args() {
+        args.push(format!("{arg:?}"));
     }
 
-    if stdout.is_some() {
-        child = child.stdout(Stdio::piped());
-    }
+    args.join(" ")
+}
 
-    if let Some(env) = env {
-        for i in env {
-            child = child.env(i.0, i.1);
-        }
+pub fn check_status(command: &Command, status: ExitStatus) -> Result<(), String> {
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{} failed with {status}", command_line(command)))
     }
+}
 
-    let mut child = child
+pub fn spawn(command: &mut Command) -> Result<Child, String> {
+    command
         .spawn()
-        .map_err(|x| format!("Failed to run {name}: {x}"))?;
+        .map_err(|err| format!("Could not start {}: {err}", command_line(command)))
+}
 
-    if let Some(stdin) = stdin {
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write(stdin)
-            .map_err(|x| format!("Failed to write to {name} intput: {x}"))?;
-    }
+pub fn wait(command: &Command, child: &mut Child) -> Result<(), String> {
+    let status = child
+        .wait()
+        .map_err(|err| format!("Could not wait for {}: {err}", command_line(command)))?;
 
-    if let Some(stdout) = stdout {
-        child
-            .stdout
-            .take()
-            .unwrap()
-            .read_to_end(stdout)
-            .map_err(|x| format!("Failed to read cpio output {x}"))?;
-    }
+    check_status(command, status)
+}
 
-    let mut err = Vec::new();
-    child
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_end(&mut err)
-        .map_err(|_| "Failed to read stderr of a process")?;
+pub fn run(command: &mut Command) -> Result<(), String> {
+    let mut child = spawn(command)?;
 
-    if let Some(stderr) = stderr {
-        *stderr = err;
-    }
-
-    let error = child.wait().unwrap();
-    Ok(error)
+    wait(command, &mut child)
 }

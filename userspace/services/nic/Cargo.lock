@@ -36,12 +36,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bitflags"
-version = "2.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b588b76d00fde79687d7646a9b5bdf3cc0f655e0bbd080335a95d7e96f3587da"
-
-[[package]]
 name = "bitmask"
 version = "0.5.0"
 source = "git+https://github.com/pskrgag/bitmask.git#0bf57189b0ea9a362c8505b4b0ed3f8c26b8f320"
@@ -85,15 +79,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
 dependencies = [
  "thiserror",
-]
-
-[[package]]
-name = "cpio_reader"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5793d74f50cf1460a969f028d40963d8d6e01ebae049dea976e944335c7df492"
-dependencies = [
- "bitflags",
 ]
 
 [[package]]
@@ -298,7 +283,6 @@ dependencies = [
  "adt",
  "async-trait",
  "bitmask",
- "cpio_reader",
  "dma",
  "downcast-rs",
  "hal",

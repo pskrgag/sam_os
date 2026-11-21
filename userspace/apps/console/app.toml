@@ -7,21 +7,28 @@ extra_qemu_args = "-drive file=sd.img,format=raw,if=none,id=mydrive -device sdhc
 
 [[component]]
 name = "vfs"
+manifest = "../../services/vfs/Cargo.toml"
 
 [[component]]
 name = "console"
+manifest = "Cargo.toml"
 
 [[component]]
 name = "pci"
+manifest = "../../services/pci/Cargo.toml"
 
 [[component]]
 name = "uart"
+manifest = "../../services/serial/uart/Cargo.toml"
 
 [[component]]
 name = "sdhci"
+manifest = "../../services/blkdev/sdhci/Cargo.toml"
 
 [[component]]
 name = "nic"
+manifest = "../../services/nic/Cargo.toml"
 
 [[component]]
 name = "netstack"
+manifest = "../../services/netstack/Cargo.toml"
