@@ -23,6 +23,7 @@ mod arch;
 mod smp;
 mod drivers;
 mod irq;
+mod ipc;
 mod logger;
 mod mm;
 mod object;

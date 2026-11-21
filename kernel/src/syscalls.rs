@@ -1,11 +1,13 @@
 use crate::drivers::fdt::fdt;
+use crate::ipc::endpoint::{Endpoint, Message};
+use crate::ipc::server::Server;
 use crate::logger::print_str;
 use crate::object::{
     capabilities::{Capability, CapabilityMask},
     factory_object::Factory,
     handle::Handle,
     port_object::Port,
-    {wait_many, WaitManyArg},
+    {WaitManyArg, wait_many},
 };
 use crate::{
     irq::IrqObject,
@@ -20,7 +22,8 @@ use adt::vec::Vec;
 use alloc::string::String;
 use alloc::string::ToString;
 use hal::address::*;
-use rtl::handle::{HandleBase, HANDLE_INVALID};
+use rtl::handle::{HANDLE_INVALID, HandleBase};
+use rtl::ipc::server::Request as ConnectionRequest;
 use rtl::signal::{Signal, Signals, WaitEntry};
 use rtl::vmm::MappingType;
 use rtl::{error::ErrorType, ipc::IpcMessage, syscalls::SyscallList};
@@ -96,6 +99,112 @@ pub async fn do_syscall(args: SyscallArgs) -> Result<usize, ErrorType> {
 
             let handle = factory.create_port()?;
             Ok(table.add(handle))
+        }
+        SyscallList::CreateServer => {
+            let mut table = task.handle_table().await?;
+            let factory = table
+                .find::<Factory>(args.arg(0), CapabilityMask::any())
+                .ok_or(ErrorType::InvalidHandle)?;
+
+            Ok(table.add(factory.create_server()?))
+        }
+        SyscallList::EndpointSend => {
+            let user_message = UserPtr::new(args.arg::<usize>(1) as *const Message);
+            let message = user_message.read().ok_or(ErrorType::Fault)?;
+            let endpoint = {
+                let table = task.handle_table().await?;
+
+                table
+                    .find::<Endpoint>(args.arg(0), CapabilityMask::from(Capability::Send))
+                    .ok_or(ErrorType::InvalidHandle)?
+            };
+
+            endpoint.send(message).await.map(|_| 0)
+        }
+        SyscallList::EndpointReceive | SyscallList::EndpointTryReceive => {
+            let mut user_message = UserPtr::new(args.arg::<usize>(1) as *mut Message);
+            let endpoint = {
+                let table = task.handle_table().await?;
+
+                table
+                    .find::<Endpoint>(args.arg(0), CapabilityMask::from(Capability::Receive))
+                    .ok_or(ErrorType::InvalidHandle)?
+            };
+
+            let message = if matches!(args.number(), SyscallList::EndpointReceive) {
+                endpoint.receive().await?
+            } else {
+                endpoint.try_receive()?
+            };
+
+            let mut table = task.handle_table().await?;
+            let mut raw = Message::new(message.words);
+
+            for _ in message.handles.iter().flatten() {
+                raw.add_handle(table.reserve_id()).unwrap();
+            }
+
+            user_message.write(&raw)?;
+
+            for (id, handle) in
+                core::iter::zip(raw.handles(), message.handles.into_iter().flatten())
+            {
+                table.add_reserved(*id, handle);
+            }
+
+            Ok(0)
+        }
+        SyscallList::ServerConnect => {
+            let mut table = task.handle_table().await?;
+            let server = table
+                .find::<Server>(args.arg(0), CapabilityMask::from(Capability::Connect))
+                .ok_or(ErrorType::InvalidHandle)?;
+            let vm_obj = table
+                .find::<VmObject>(args.arg(1), CapabilityMask::any())
+                .ok_or(ErrorType::InvalidHandle)?;
+            let endpoint = server.connect(&vm_obj)?;
+
+            Ok(table.add(endpoint))
+        }
+        SyscallList::ServerWaitConnection | SyscallList::ServerTryWaitConnection => {
+            let mut user_request = UserPtr::new(args.arg::<usize>(1) as *mut ConnectionRequest);
+            let server = {
+                let table = task.handle_table().await?;
+
+                table
+                    .find::<Server>(args.arg(0), CapabilityMask::from(Capability::Wait))
+                    .filter(|server| server.is_owner(&task))
+                    .ok_or(ErrorType::InvalidHandle)?
+            };
+
+            let request = if matches!(args.number(), SyscallList::ServerWaitConnection) {
+                server.wait_connection().await?
+            } else {
+                server.try_wait_connection()?
+            };
+
+            let mut table = task.handle_table().await?;
+            let raw = ConnectionRequest {
+                vm_obj: table.reserve_id(),
+                endpoint: table.reserve_id(),
+            };
+
+            user_request.write(&raw)?;
+            table.add_reserved(raw.vm_obj, request.vm_obj);
+            table.add_reserved(raw.endpoint, request.endpoint);
+
+            Ok(0)
+        }
+        SyscallList::ServerConnectHandle => {
+            let mut table = task.handle_table().await?;
+            let server = table
+                .find::<Server>(args.arg(0), CapabilityMask::from(Capability::Connect))
+                .ok_or(ErrorType::InvalidHandle)?;
+
+            Ok(table.add(Handle::new(
+                server,
+                CapabilityMask::from(Capability::Connect),
+            )))
         }
         SyscallList::VmAllocate => {
             let table = task.handle_table().await?;
@@ -198,11 +307,20 @@ pub async fn do_syscall(args: SyscallArgs) -> Result<usize, ErrorType> {
                 Some(
                     table
                         .find_raw_handle(args.arg(2))
+                        .cloned()
                         .ok_or(ErrorType::InvalidHandle)?,
                 )
             } else {
                 None
             };
+
+            if let Some(handle) = &obj {
+                let object = handle.obj_poly().ok_or(ErrorType::InvalidHandle)?;
+
+                if object.as_any().is::<Endpoint>() {
+                    return Err(ErrorType::InvalidHandle);
+                }
+            }
 
             task.start(args.arg(1), obj).await.map(|_| 0)
         }
@@ -276,6 +394,7 @@ pub async fn do_syscall(args: SyscallArgs) -> Result<usize, ErrorType> {
             let mut table = task.handle_table().await?;
             let obj = table
                 .find_raw_handle(args.arg(0))
+                .cloned()
                 .ok_or(ErrorType::InvalidHandle)?;
 
             Ok(table.add(obj))

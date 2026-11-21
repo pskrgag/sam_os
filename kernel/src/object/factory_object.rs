@@ -1,5 +1,6 @@
 use super::port_object::Port;
 use crate::drivers::irq::IntId;
+use crate::ipc::server::Server;
 use crate::irq::IrqObject;
 use crate::mm::vmm::vmo::VmObject;
 use crate::object::KernelObjectBase;
@@ -44,6 +45,12 @@ impl Factory {
         let port = Port::new(task.clone()).ok_or(ErrorType::NoMemory)?;
 
         Ok(Handle::new(port, Port::full_caps()))
+    }
+
+    pub fn create_server(&self) -> Result<Handle, ErrorType> {
+        let server = Server::new().ok_or(ErrorType::NoMemory)?;
+
+        Ok(Handle::new(server, Server::full_caps()))
     }
 
     pub fn create_vmo(&self, size: usize, mt: MappingType) -> Result<Handle, ErrorType> {

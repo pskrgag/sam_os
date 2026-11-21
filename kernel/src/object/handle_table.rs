@@ -21,7 +21,7 @@ impl HandleTable {
     }
 
     // TODO: This is something that tastes like shit, but whatever
-    fn allocate_id(&mut self) -> HandleBase {
+    pub fn reserve_id(&mut self) -> HandleBase {
         let res = self.id;
         let (new, overflow) = self.id.overflowing_add(1);
 
@@ -32,10 +32,17 @@ impl HandleTable {
 
     #[must_use]
     pub fn add(&mut self, handle: Handle) -> HandleBase {
-        let res = self.allocate_id();
+        let res = self.reserve_id();
 
-        self.table.insert(res, handle);
+        self.add_reserved(res, handle);
         res
+    }
+
+    /// Installs an owned handle using an ID reserved from this table.
+    pub fn add_reserved(&mut self, id: HandleBase, handle: Handle) {
+        let old = self.table.insert(id, handle);
+
+        assert!(old.is_none());
     }
 
     pub fn remove(&mut self, hdl: HandleBase) -> bool {
@@ -47,8 +54,7 @@ impl HandleTable {
         hdl: HandleBase,
         rights: CapabilityMask,
     ) -> Option<Arc<T>> {
-        self.table
-            .get(&hdl)
+        self.find_raw_handle(hdl)
             .filter(|x| x.has_capabitity(rights))
             .and_then(|x| x.obj::<T>())
     }
@@ -58,9 +64,8 @@ impl HandleTable {
         hdl: HandleBase,
         rights: CapabilityMask,
     ) -> Option<Handle> {
-        self.table
-            .get(&hdl)
-            .filter(|x| x.has_capabitity(rights))
+        self.find_raw_handle(hdl)
+            .filter(|x| x.has_capabitity(rights) && x.obj::<T>().is_some())
             .cloned()
     }
 
@@ -69,14 +74,13 @@ impl HandleTable {
         hdl: HandleBase,
         rights: CapabilityMask,
     ) -> Option<Arc<dyn KernelObject + Send + Sync>> {
-        self.table
-            .get(&hdl)
+        self.find_raw_handle(hdl)
             .filter(|x| x.has_capabitity(rights))
             .and_then(|x| x.obj_poly())
     }
 
-    pub fn find_raw_handle(&self, hdl: HandleBase) -> Option<Handle> {
-        self.table.get(&hdl).cloned()
+    pub fn find_raw_handle(&self, hdl: HandleBase) -> Option<&Handle> {
+        self.table.get(&hdl)
     }
 }
 

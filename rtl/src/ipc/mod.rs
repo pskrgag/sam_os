@@ -1,5 +1,8 @@
 use crate::handle::*;
 
+pub mod endpoint;
+pub mod server;
+
 pub const IPC_MAX_HANDLES: usize = 5;
 
 // Note: I want to keep Copy marker here, so I had to lie about

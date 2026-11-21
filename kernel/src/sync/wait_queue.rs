@@ -28,6 +28,27 @@ impl<T> WaitQueue<T> {
         }
     }
 
+    pub fn append(&self, data: &mut LinkedList<T>) {
+        let count = data.len();
+        self.data.lock().append(data);
+
+        for _ in 0..count {
+            if let Some(waiter) = self.waiters.lock().pop() {
+                waiter.wake();
+            } else {
+                break;
+            }
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.data.lock().is_empty()
+    }
+
+    pub fn take_all(&self) -> LinkedList<T> {
+        core::mem::take(&mut *self.data.lock())
+    }
+
     pub fn try_consume(&self) -> Option<T> {
         self.data.lock().pop_front()
     }

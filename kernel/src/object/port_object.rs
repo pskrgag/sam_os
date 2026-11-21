@@ -1,3 +1,4 @@
+use crate::ipc::endpoint::Endpoint;
 use crate::mm::user_buffer::UserPtr;
 use crate::object::KernelObjectBase;
 use crate::object::capabilities::{Capability, CapabilityMask};
@@ -65,7 +66,17 @@ impl Port {
 
         // TODO remove handles in case of an error
         for i in msg.handles_mut() {
-            *i = to_table.add(from.find_raw_handle(*i).ok_or(ErrorType::InvalidHandle)?);
+            let handle = from
+                .find_raw_handle(*i)
+                .ok_or(ErrorType::InvalidHandle)?
+                .clone();
+            let object = handle.obj_poly().ok_or(ErrorType::InvalidHandle)?;
+
+            if object.as_any().is::<Endpoint>() {
+                return Err(ErrorType::InvalidHandle);
+            }
+
+            *i = to_table.add(handle);
         }
 
         Ok(())

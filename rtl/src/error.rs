@@ -15,6 +15,8 @@ pub enum ErrorType {
     BufferTooSmall = 12,
     BufferTooBig = 13,
     WouldBlock = 14,
+    AlreadyConnected = 15,
+    PeerDied = 16,
 }
 
 impl From<ErrorType> for &str {

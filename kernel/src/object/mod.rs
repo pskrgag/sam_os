@@ -35,6 +35,7 @@ pub struct KernelObjectBase(Spinlock<KernelObjectBaseInner>);
 struct KernelObjectBaseInner {
     signals: Signals,
     observers: Vec<Observer>,
+    handles: usize,
 }
 
 impl Observer {
@@ -74,6 +75,19 @@ impl KernelObjectBase {
 
     pub fn signals(&self) -> Signals {
         self.0.lock().signals
+    }
+
+    pub fn handle_opened(&self) {
+        let mut inner = self.0.lock();
+
+        inner.handles = inner.handles.checked_add(1).expect("Handle count overflow");
+    }
+
+    pub fn handle_closed(&self) -> bool {
+        let mut inner = self.0.lock();
+
+        inner.handles = inner.handles.checked_sub(1).expect("No handles to close");
+        inner.handles == 0
     }
 
     fn remove_observer(&self, token: ObserverToken) {
@@ -291,17 +305,20 @@ pub async fn wait_many(entries: &mut Vec<WaitManyArg>) -> Result<(), ErrorType> 
 }
 
 // All exposed kernel objects must be derived from this trait
-pub trait KernelObject: Send + Deref<Target = KernelObjectBase> {
+pub trait KernelObject: Send + Deref<Target = KernelObjectBase> + Any {
     /// Expose yourself as Any to allow storing in capability table
     fn as_any(&self) -> &dyn Any;
 
     /// Signals that can be fired on this object
     fn supported_signals(&self) -> Signals;
+
+    /// Called after the last owning handle closes, including handles in messages.
+    fn on_all_handles_closed(&self) {}
 }
 
 #[macro_export]
 macro_rules! kernel_object {
-    ($class:ty, $signals:expr) => {
+    ($class:ty, $signals:expr $(, $on_closed:ident)?) => {
         impl $crate::object::KernelObject for $class {
             fn as_any(&self) -> &dyn core::any::Any {
                 self
@@ -309,6 +326,10 @@ macro_rules! kernel_object {
 
             fn supported_signals(&self) -> rtl::signal::Signals {
                 $signals
+            }
+
+            fn on_all_handles_closed(&self) {
+                $(self.$on_closed();)?
             }
         }
 

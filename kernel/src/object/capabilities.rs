@@ -17,6 +17,9 @@ bitmask! {
 
         // VMO
         GetPhysInfo = (1 << 5),
+
+        // Server connections
+        Connect = (1 << 6),
     }
 }
 

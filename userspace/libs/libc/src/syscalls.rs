@@ -10,6 +10,8 @@ use hal::address::{Address, PhysAddr, VirtAddr};
 use rtl::error::ErrorType;
 use rtl::handle::Handle as RawHandle;
 use rtl::ipc::IpcMessage;
+use rtl::ipc::endpoint::Message;
+use rtl::ipc::server::Request;
 use rtl::irq::IrqTrigger;
 use rtl::signal::{Signals, WaitEntry};
 use rtl::syscalls::SyscallList;
@@ -19,6 +21,14 @@ pub enum Syscall<'a> {
     Write(&'a str),
     Yield,
     CreatePort(RawHandle),
+    CreateServer(RawHandle),
+    EndpointSend(RawHandle, *const Message),
+    EndpointReceive(RawHandle, *mut Message),
+    EndpointTryReceive(RawHandle, *mut Message),
+    ServerConnect(RawHandle, RawHandle),
+    ServerWaitConnection(RawHandle, *mut Request),
+    ServerTryWaitConnection(RawHandle, *mut Request),
+    ServerConnectHandle(RawHandle),
     CreateTask(RawHandle, &'a str),
     VmAllocate(RawHandle, usize, MappingType),
     VmFree(RawHandle, *mut u8, usize),
@@ -56,6 +66,40 @@ impl<'a> Syscall<'a> {
 
     pub fn create_port(h: &Handle) -> Result<Handle, ErrorType> {
         unsafe { syscall(Self::CreatePort(h.as_raw()).as_args()).map(Handle::new) }
+    }
+
+    pub fn create_server(h: &Handle) -> Result<Handle, ErrorType> {
+        unsafe { syscall(Self::CreateServer(h.as_raw()).as_args()).map(Handle::new) }
+    }
+
+    pub fn endpoint_send(h: &Handle, message: &Message) -> Result<(), ErrorType> {
+        unsafe { syscall(Self::EndpointSend(h.as_raw(), message).as_args()).map(|_| ()) }
+    }
+
+    pub fn endpoint_receive(h: &Handle, message: &mut Message) -> Result<(), ErrorType> {
+        unsafe { syscall(Self::EndpointReceive(h.as_raw(), message).as_args()).map(|_| ()) }
+    }
+
+    pub fn endpoint_try_receive(h: &Handle, message: &mut Message) -> Result<(), ErrorType> {
+        unsafe { syscall(Self::EndpointTryReceive(h.as_raw(), message).as_args()).map(|_| ()) }
+    }
+
+    pub fn server_connect(h: &Handle, vm_obj: &Handle) -> Result<Handle, ErrorType> {
+        unsafe {
+            syscall(Self::ServerConnect(h.as_raw(), vm_obj.as_raw()).as_args()).map(Handle::new)
+        }
+    }
+
+    pub fn server_wait_connection(h: &Handle, request: &mut Request) -> Result<(), ErrorType> {
+        unsafe { syscall(Self::ServerWaitConnection(h.as_raw(), request).as_args()).map(|_| ()) }
+    }
+
+    pub fn server_try_wait_connection(h: &Handle, request: &mut Request) -> Result<(), ErrorType> {
+        unsafe { syscall(Self::ServerTryWaitConnection(h.as_raw(), request).as_args()).map(|_| ()) }
+    }
+
+    pub fn server_connect_handle(h: &Handle) -> Result<Handle, ErrorType> {
+        unsafe { syscall(Self::ServerConnectHandle(h.as_raw()).as_args()).map(Handle::new) }
     }
 
     pub fn create_task(h: &Handle, name: &'a str) -> Result<Handle, ErrorType> {
@@ -207,6 +251,79 @@ impl<'a> Syscall<'a> {
             Syscall::CreatePort(handle) => {
                 [SyscallList::CreatePort.into(), handle, 0, 0, 0, 0, 0, 0]
             }
+            Syscall::CreateServer(handle) => {
+                [SyscallList::CreateServer.into(), handle, 0, 0, 0, 0, 0, 0]
+            }
+            Syscall::EndpointSend(handle, message) => [
+                SyscallList::EndpointSend.into(),
+                handle,
+                message as usize,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
+            Syscall::EndpointReceive(handle, message) => [
+                SyscallList::EndpointReceive.into(),
+                handle,
+                message as usize,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
+            Syscall::EndpointTryReceive(handle, message) => [
+                SyscallList::EndpointTryReceive.into(),
+                handle,
+                message as usize,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
+            Syscall::ServerConnect(handle, vm_obj) => [
+                SyscallList::ServerConnect.into(),
+                handle,
+                vm_obj,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
+            Syscall::ServerWaitConnection(handle, request) => [
+                SyscallList::ServerWaitConnection.into(),
+                handle,
+                request as usize,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
+            Syscall::ServerTryWaitConnection(handle, request) => [
+                SyscallList::ServerTryWaitConnection.into(),
+                handle,
+                request as usize,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
+            Syscall::ServerConnectHandle(handle) => [
+                SyscallList::ServerConnectHandle.into(),
+                handle,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
             Syscall::VmAllocate(handle, size, tp) => [
                 SyscallList::VmAllocate.into(),
                 handle,
@@ -367,9 +484,7 @@ impl<'a> Syscall<'a> {
                 0,
                 0,
             ],
-            Syscall::AckIrq(handle) => {
-                [SyscallList::AckIrq.into(), handle, 0, 0, 0, 0, 0, 0]
-            }
+            Syscall::AckIrq(handle) => [SyscallList::AckIrq.into(), handle, 0, 0, 0, 0, 0, 0],
             Syscall::CreateTimer(factory) => {
                 [SyscallList::CreateTimer.into(), factory, 0, 0, 0, 0, 0, 0]
             }

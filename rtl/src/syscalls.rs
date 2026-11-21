@@ -29,6 +29,14 @@ pub enum SyscallList {
     AckIrq = 23,
     CreateTimer = 24,
     TimerArm = 25,
+    CreateServer = 26,
+    EndpointSend = 27,
+    EndpointReceive = 28,
+    EndpointTryReceive = 29,
+    ServerConnect = 30,
+    ServerWaitConnection = 31,
+    ServerTryWaitConnection = 32,
+    ServerConnectHandle = 33,
 }
 
 impl TryFrom<usize> for SyscallList {

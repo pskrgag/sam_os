@@ -3,7 +3,6 @@ use crate::object::KernelObject;
 use alloc::sync::Arc;
 use core::any::TypeId;
 
-#[derive(Clone)]
 pub struct Handle {
     obj: Option<Arc<dyn KernelObject + Send + Sync>>,
     rights: CapabilityMask,
@@ -11,6 +10,8 @@ pub struct Handle {
 
 impl Handle {
     pub fn new(o: Arc<dyn KernelObject + Send + Sync>, rights: CapabilityMask) -> Self {
+        o.handle_opened();
+
         Self {
             obj: Some(o),
             rights,
@@ -43,6 +44,27 @@ impl Handle {
             Some(o.clone())
         } else {
             None
+        }
+    }
+}
+
+impl Clone for Handle {
+    fn clone(&self) -> Self {
+        if let Some(object) = &self.obj {
+            object.handle_opened();
+        }
+
+        Self {
+            obj: self.obj.clone(),
+            rights: self.rights.clone(),
+        }
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if let Some(object) = &self.obj && object.handle_closed() {
+            object.on_all_handles_closed();
         }
     }
 }

@@ -8,6 +8,7 @@ bitmask! {
         MessageReady = (1 << 0),
         TimerReady = (1 << 1),
         IrqReady = (1 << 2),
+        PeerDied = (1 << 3),
     }
 }
 
@@ -17,7 +18,7 @@ impl TryFrom<usize> for Signals {
     fn try_from(value: usize) -> Result<Self, Self::Error> {
         let max_set = core::mem::size_of::<usize>() * 8 - value.leading_zeros() as usize;
 
-        if max_set > 3 {
+        if max_set > 4 {
             Err(ErrorType::InvalidArgument)
         } else {
             Ok(Signals { mask: value as u8 })

@@ -1,6 +1,7 @@
 use crate::handle::Handle;
 use crate::irq::Irq;
 use crate::port::Port;
+use crate::server::Server;
 use crate::syscalls::Syscall;
 use crate::task::Task;
 use crate::timer::Timer;
@@ -30,6 +31,10 @@ impl Factory {
 
     pub fn create_port(&self) -> Result<Port, ErrorType> {
         Syscall::create_port(&self.h).map(|x| unsafe { Port::new(x) })
+    }
+
+    pub fn create_server(&self) -> Result<Server, ErrorType> {
+        Syscall::create_server(&self.h).map(|h| unsafe { Server::new(h) })
     }
 
     pub fn create_irq(&self, num: usize, trigger: IrqTrigger) -> Result<Irq, ErrorType> {
