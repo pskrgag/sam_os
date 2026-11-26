@@ -22,6 +22,7 @@ pub struct Runtime {
 
 pub(crate) struct WaiterState {
     completed: AtomicBool,
+    cancelled: AtomicBool,
     waker: Waker,
 }
 
@@ -35,12 +36,21 @@ impl WaiterState {
     pub fn new(waker: Waker) -> Arc<Self> {
         Arc::new(Self {
             completed: false.into(),
+            cancelled: false.into(),
             waker,
         })
     }
 
     pub fn completed(&self) -> bool {
         self.completed.load(Ordering::Acquire)
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    pub fn will_wake(&self, waker: &Waker) -> bool {
+        self.waker.will_wake(waker)
     }
 }
 
@@ -86,6 +96,10 @@ impl Runtime {
         let mut wait_entries = Vec::new();
 
         while let Some(entry) = self.waiting.pop() {
+            if entry.state.completed() || entry.state.cancelled.load(Ordering::Acquire) {
+                continue;
+            }
+
             let we = WaitEntry {
                 handle: entry.handle,
                 waitfor: entry.waitfor,
@@ -106,6 +120,10 @@ impl Runtime {
 
         for entry in wait_entries {
             let state: Arc<WaiterState> = unsafe { Arc::from_raw(entry.context as *const _) };
+
+            if state.completed() || state.cancelled.load(Ordering::Acquire) {
+                continue;
+            }
 
             if *(entry.pendind & entry.waitfor) != 0 {
                 state.completed.store(true, Ordering::Release);

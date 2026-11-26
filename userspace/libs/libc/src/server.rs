@@ -38,18 +38,14 @@ impl Server {
         &self.h
     }
 
-    /// Creates a CONNECT-only handle for service discovery.
     pub fn connect_handle(&self) -> Result<Handle, ErrorType> {
         Syscall::server_connect_handle(&self.h)
     }
 
-    /// Creates a pair, queues its server side, and returns the client side.
-    /// Success means submission. The server acknowledges acceptance through the endpoint.
     pub fn connect(&self, vm_obj: &VmObject) -> Result<Endpoint, ErrorType> {
         Syscall::server_connect(&self.h, vm_obj.handle()).map(|h| unsafe { Endpoint::new(h) })
     }
 
-    /// Waits for a connection request.
     pub fn wait_connection(&self) -> Result<Request, ErrorType> {
         let mut request = RawRequest::new();
 
