@@ -31,6 +31,7 @@ SECTIONS
     {
         *(.rodata .rodata.*)
 
+        . = ALIGN(16);
         skerneltests = .;
         *(.kernel_tests)
         ekerneltests = .;

@@ -2,7 +2,7 @@ use crate::{board, config::*, utils};
 use postcard::to_io;
 use serde::Deserialize;
 use std::env;
-use std::fs::{File, OpenOptions, create_dir_all, read_dir};
+use std::fs::{create_dir_all, read_dir, File, OpenOptions};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, BufRead, BufReader, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -402,7 +402,7 @@ pub fn test(config: &BuildScript) -> Result<(), String> {
     let build = Build::new(config, "test")?;
     let kernel = build_test_kernel(&build)?;
 
-    build_userspace(&build, "build")?;
+    // build_userspace(&build, "build")?;
     build_loader(&kernel, &build)?;
 
     run_qemu(
