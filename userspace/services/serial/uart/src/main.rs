@@ -2,12 +2,12 @@
 #![no_std]
 
 use alloc::sync::Arc;
-use bindings_Serial::{Serial, SerialRequest};
+use bindings_Serial::{GetByteRx, PutRx, Serial, SerialRequest, SerialResponse};
 use fdt::Fdt;
 use hal::address::VirtualAddress;
 use libc::handle::Handle;
 use libc::syscalls::Syscall;
-use rokio::port::Port;
+use rokio::server::Server;
 use rtl::locking::spinlock::Spinlock;
 
 mod pl011;
@@ -18,40 +18,42 @@ async fn main(nameserver: Option<Handle>) {
     let fdt = unsafe { Fdt::from_ptr(fdt.to_raw::<u8>()).unwrap() };
 
     let pl011 = Arc::new(Spinlock::new(pl011::probe(&fdt).unwrap()));
-    let p = Port::create().unwrap();
+    let server = Server::create().unwrap();
 
-    let nameserver =
-        bindings_NameServer::NameServer::new(unsafe { Port::new(nameserver.unwrap()) });
+    let nameserver = bindings_NameServer::NameServer::new(nameserver.unwrap())
+        .await
+        .unwrap();
 
     nameserver
-        .Register("serial".try_into().unwrap(), p.handle())
+        .Register(
+            "serial".try_into().unwrap(),
+            &server.connect_handle().unwrap(),
+        )
         .await
         .expect("Failed to register handle in nameserver");
 
     println!("Starting 'uart' server...");
 
-    Serial::for_each(p, move |req| {
+    Serial::for_each(server, move |req| {
         let pl011 = pl011.clone();
 
         async move {
             match req {
-                SerialRequest::Put { value, responder } => {
+                SerialRequest::Put(value) => {
                     let mut pl011 = pl011.lock();
 
                     for bt in value.message.bytes() {
                         pl011.write_byte(bt);
                     }
 
-                    responder.reply()?;
+                    Ok(SerialResponse::Put(PutRx {}))
                 }
-                SerialRequest::GetByte { responder, .. } => {
+                SerialRequest::GetByte(_) => {
                     let byte = pl011.lock().read_byte();
 
-                    responder.reply(byte)?;
+                    Ok(SerialResponse::GetByte(GetByteRx { byte }))
                 }
-            };
-
-            Ok(())
+            }
         }
     })
     .await

@@ -37,6 +37,7 @@ pub enum SyscallList {
     ServerWaitConnection = 31,
     ServerTryWaitConnection = 32,
     ServerConnectHandle = 33,
+    VmoGetSize = 34,
 }
 
 impl TryFrom<usize> for SyscallList {

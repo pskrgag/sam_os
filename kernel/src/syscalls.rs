@@ -250,6 +250,14 @@ pub async fn do_syscall(args: SyscallArgs) -> Result<usize, ErrorType> {
                 args.try_arg(2).map_err(|_| ErrorType::InvalidArgument)?,
             )?))
         }
+        SyscallList::VmoGetSize => {
+            let table = task.handle_table().await?;
+            let vmo = table
+                .find::<VmObject>(args.arg(0), CapabilityMask::any())
+                .ok_or(ErrorType::InvalidHandle)?;
+
+            Ok(vmo.size())
+        }
         SyscallList::VmoGetPhysInfo => {
             let table = task.handle_table().await?;
             let vmo = table

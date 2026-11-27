@@ -9,9 +9,9 @@ use core::time::Duration;
 use hal::address::{Address, PhysAddr, VirtAddr};
 use rtl::error::ErrorType;
 use rtl::handle::Handle as RawHandle;
-use rtl::ipc::IpcMessage;
 use rtl::ipc::endpoint::Message;
 use rtl::ipc::server::Request;
+use rtl::ipc::IpcMessage;
 use rtl::irq::IrqTrigger;
 use rtl::signal::{Signals, WaitEntry};
 use rtl::syscalls::SyscallList;
@@ -35,6 +35,7 @@ pub enum Syscall<'a> {
     CreateVmo(RawHandle, usize, MappingType),
     CreateVmoContig(RawHandle, usize, MappingType),
     VmoGetPhysInfo(RawHandle),
+    VmoGetSize(RawHandle),
     VmMapVmo(RawHandle, RawHandle, VirtAddr, MappingType),
     VmMapPhys(RawHandle, PhysAddr, usize),
     TaskStart(RawHandle, VirtAddr, RawHandle),
@@ -131,6 +132,10 @@ impl<'a> Syscall<'a> {
             syscall(Self::VmoGetPhysInfo(h.as_raw()).as_args())
                 .map(<PhysAddr as Address>::from_bits)
         }
+    }
+
+    pub fn vmo_get_size(h: &Handle) -> Result<usize, ErrorType> {
+        unsafe { syscall(Self::VmoGetSize(h.as_raw()).as_args()) }
     }
 
     pub fn vm_map_vmo(
@@ -376,6 +381,9 @@ impl<'a> Syscall<'a> {
             ],
             Syscall::VmoGetPhysInfo(handle) => {
                 [SyscallList::VmoGetPhysInfo.into(), handle, 0, 0, 0, 0, 0, 0]
+            }
+            Syscall::VmoGetSize(handle) => {
+                [SyscallList::VmoGetSize.into(), handle, 0, 0, 0, 0, 0, 0]
             }
             Syscall::VmMapVmo(vms, vmo, to, tp) => [
                 SyscallList::MapVmo.into(),

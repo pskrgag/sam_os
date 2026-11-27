@@ -2,7 +2,6 @@ use super::bindings_Serial::Serial;
 use crate::commands::{Enviroment, commands};
 use crate::cwd::Cwd;
 use alloc::{string::String, vec::Vec};
-use heapless::String as HLString;
 
 pub struct Console {
     backend: Serial,
@@ -14,18 +13,14 @@ impl Console {
     }
 
     async fn put_str<S: AsRef<str>>(&self, s: S) {
-        self.backend
-            .Put(s.as_ref().try_into().unwrap())
-            .await
-            .unwrap();
+        self.backend.Put(s.as_ref().into()).await.unwrap();
     }
 
     async fn put_byte(&self, byte: u8) {
-        let mut s = HLString::new();
+        let mut s = String::new();
 
-        // this will never happen
-        s.push(byte as char).unwrap();
-        self.backend.Put(s.try_into().unwrap()).await.unwrap();
+        s.push(byte as char);
+        self.backend.Put(s).await.unwrap();
     }
 
     async fn read_until_newline(&self) -> String {

@@ -1,7 +1,7 @@
 use super::inode::Inode;
 use crate::bindings_Vfs::{DirEntry, DirEntryKind};
-use alloc::collections::btree_map::Entry;
 use alloc::collections::BTreeMap;
+use alloc::collections::btree_map::Entry;
 use alloc::string::{String, ToString};
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
@@ -174,8 +174,11 @@ impl Dentry {
             // stuff here
             for i in disk_content {
                 if !cache.children.contains_key(i.name.as_str()) {
+                    drop(cache);
+
                     let inode = dir.lookup(&i.name).await?;
 
+                    cache = self.cache.lock();
                     cache.insert_child(self, &i.name, inode);
                 }
             }

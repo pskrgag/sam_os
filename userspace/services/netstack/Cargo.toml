@@ -10,9 +10,6 @@ net = { path = "../../libs/net/" }
 netstack-types = { path = "../../libs/netstack-types/" }
 rtl = { path = "../../../rtl/" }
 hal = { path = "../../../hal/" }
-postcard = { version = "1.1.3", features = ["alloc", "experimental-derive"] }
-heapless = "0.7"
-serde = { version = "1", default-features = false  }
 rokio = { path = "../../libs/rokio" }
 bitmask = { git = "https://github.com/pskrgag/bitmask.git", default-features = false }
 async-trait = "0.1.89"

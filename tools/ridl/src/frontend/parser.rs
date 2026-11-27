@@ -34,7 +34,7 @@ impl<'a> Parser<'a> {
 
     fn lookahead_token_pred<F: Fn(&Token) -> bool>(&mut self, f: F) -> Option<Token> {
         if let Some(la) = self.lookahead.as_ref() {
-            return f(la).then_some(self.lookahead.take().unwrap());
+            return f(la).then(|| self.lookahead.take().unwrap());
         }
 
         let t = self.lexer.next()?;

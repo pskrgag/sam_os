@@ -56,7 +56,7 @@ impl<S: SocketOps> Socket<S> {
         let size = packet.payload().len().min(data.len());
         let source = packet.network_header::<IPv4Header>().source();
 
-        data.copy_from_slice(&packet.payload()[..size]);
+        data[..size].copy_from_slice(&packet.payload()[..size]);
         Ok((size, source))
     }
 }

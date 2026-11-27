@@ -3,13 +3,13 @@
 
 use alloc::sync::Arc;
 use bindings_NameServer::NameServer;
-use bindings_Pci::{Pci, PciAddress as PciAddressRidl, PciRequest};
+use bindings_Pci::{FindRx, OpenRx, Pci, PciAddress as PciAddressRidl, PciRequest, PciResponse};
 use device::PciDevice;
 use fdt::Fdt;
 use hal::address::VirtualAddress;
 use libc::{handle::Handle, syscalls::Syscall};
 use pci_types::PciAddress;
-use rokio::port::Port;
+use rokio::server::Server;
 use rtl::locking::spinlock::Spinlock;
 
 mod device;
@@ -20,20 +20,20 @@ async fn main(nameserver: Option<Handle>) {
     let fdt = Syscall::get_fdt().unwrap();
     let fdt = unsafe { Fdt::from_ptr(fdt.to_raw::<u8>()).unwrap() };
     let ecam = Arc::new(Spinlock::new(ecam::PciEcam::new(&fdt).unwrap()));
-    let port = Port::create().unwrap();
+    let server = Server::create().unwrap();
 
-    let ns = NameServer::new(unsafe { Port::new(nameserver.unwrap()) });
+    let ns = NameServer::new(nameserver.unwrap()).await.unwrap();
 
-    ns.Register("pci".into(), port.handle())
+    ns.Register("pci".into(), &server.connect_handle().unwrap())
         .await
         .expect("Failed to register PCI handle");
 
-    Pci::for_each(port, move |req| {
+    Pci::for_each(server, move |req| {
         let ecam = ecam.clone();
 
         async move {
             match req {
-                PciRequest::Open { value, responder } => {
+                PciRequest::Open(value) => {
                     let address = PciAddress::new(
                         value.address.segment,
                         value.address.bus,
@@ -43,9 +43,9 @@ async fn main(nameserver: Option<Handle>) {
                     let (disp, handle) = PciDevice::new(address, ecam.clone())?;
 
                     rokio::executor::spawn(disp);
-                    responder.reply(&handle)?;
+                    Ok(PciResponse::Open(OpenRx { device: handle }))
                 }
-                PciRequest::Find { value, responder } => {
+                PciRequest::Find(value) => {
                     let ecam = ecam.lock();
                     let iter =
                         ecam.list_bfds(value.id.vendor, value.id.device)
@@ -56,10 +56,11 @@ async fn main(nameserver: Option<Handle>) {
                                 function: x.function(),
                             });
 
-                    responder.reply(iter.collect())?;
+                    Ok(PciResponse::Find(FindRx {
+                        addresses: iter.collect(),
+                    }))
                 }
             }
-            Ok(())
         }
     })
     .await

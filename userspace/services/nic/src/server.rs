@@ -2,39 +2,38 @@ use super::bindings_NameServer::NameServer;
 use crate::driver::Nic;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
-use bindings_Nic::{Nic as NicBindings, NicRequest};
-use rokio::port::Port;
+use bindings_Nic::{MacRx, Nic as NicBindings, NicRequest, NicResponse, ReceiveRx, SendRx};
+use rokio::server::Server;
 use rtl::error::ErrorType;
 
 pub async fn start_server(nic: Box<dyn Nic>, ns: NameServer) -> Result<(), ErrorType> {
-    let port = Port::create()?;
+    let server = Server::create()?;
     let nic = Arc::new(nic);
 
-    ns.Register("nic".try_into().unwrap(), port.handle())
+    ns.Register("nic".try_into().unwrap(), &server.connect_handle()?)
         .await
         .expect("Failed to register handle in nameserver");
 
-    NicBindings::for_each(port, move |req| {
+    NicBindings::for_each(server, move |req| {
         let nic = nic.clone();
 
         async move {
             match req {
-                NicRequest::Receive { responder, .. } => {
+                NicRequest::Receive(_) => {
                     let data = nic.receive_frame().await?;
 
-                    responder.reply(data.into_iter().collect())?;
+                    Ok(NicResponse::Receive(ReceiveRx { data }))
                 }
-                NicRequest::Send { value, responder } => {
+                NicRequest::Send(value) => {
                     nic.send_frame(&value.data)?;
-                    responder.reply()?;
+                    Ok(NicResponse::Send(SendRx {}))
                 }
-                NicRequest::Mac { responder, .. } => {
+                NicRequest::Mac(_) => {
                     let mac = nic.mac();
 
-                    responder.reply(mac.into())?;
+                    Ok(NicResponse::Mac(MacRx { mac: mac.into() }))
                 }
             }
-            Ok(())
         }
     })
     .await

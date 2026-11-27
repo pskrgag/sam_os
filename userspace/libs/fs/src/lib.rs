@@ -3,7 +3,6 @@
 
 use alloc::sync::Arc;
 use libc::handle::Handle;
-use rokio::port::Port;
 use rtl::error::ErrorType;
 use spin::Mutex;
 
@@ -18,12 +17,12 @@ static CURRENT_DIR: Mutex<Option<Arc<dir::Directory>>> = Mutex::new(None);
 /// # Safety
 /// Caller must be sure handle is VFS handle
 pub async unsafe fn init(handle: Handle) -> Result<(), ErrorType> {
-    let vfs = bindings_Vfs::Vfs::new(unsafe { Port::new(handle) });
+    let vfs = bindings_Vfs::Vfs::new(handle).await?;
     let root = vfs.Root().await?;
 
     // we know that handle is root directory
     unsafe {
-        chdir(dir::Directory::new(root.handle).unwrap());
+        chdir(dir::Directory::new(root.handle).await?);
     }
 
     Ok(())

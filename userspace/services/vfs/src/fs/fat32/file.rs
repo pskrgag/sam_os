@@ -3,8 +3,8 @@ use super::sb::Cluster;
 use crate::vfs::inode::FileOperations;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use rokio::mutex::Mutex;
 use rtl::error::ErrorType;
-use rtl::locking::spinlock::Spinlock;
 
 pub struct FatFileInner {
     allocated_clusters: Vec<Cluster>,
@@ -12,7 +12,7 @@ pub struct FatFileInner {
 }
 
 pub struct FatFile {
-    inner: Spinlock<FatFileInner>,
+    inner: Mutex<FatFileInner>,
 }
 
 impl FatFileInner {
@@ -73,7 +73,7 @@ impl FatFileInner {
 impl FatFile {
     pub fn new(allocated_clusters: Vec<Cluster>, parent: Fat32DirRef) -> Self {
         Self {
-            inner: Spinlock::new(FatFileInner {
+            inner: Mutex::new(FatFileInner {
                 allocated_clusters,
                 parent,
             }),
@@ -84,7 +84,7 @@ impl FatFile {
 #[async_trait::async_trait]
 impl FileOperations for FatFile {
     async fn read(&self, buf: &mut [u8], offset: usize) -> Result<usize, ErrorType> {
-        let file = self.inner.lock();
+        let file = self.inner.lock().await?;
         let mut processed = 0;
         let file_size = file.parent.size() as usize;
 
@@ -110,7 +110,7 @@ impl FileOperations for FatFile {
 
     async fn write(&self, buf: &[u8], offset: usize) -> Result<usize, ErrorType> {
         let mut buf = buf;
-        let mut file = self.inner.lock();
+        let mut file = self.inner.lock().await?;
         let old_size = file.parent.size();
 
         file.extend_to_size(offset + buf.len()).await?;

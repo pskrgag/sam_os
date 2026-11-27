@@ -1,12 +1,14 @@
 use super::ecam::{DeviceInfo, PciEcam};
-use crate::bindings_Pci::{Device, DeviceRequest, PciMapping};
+use crate::bindings_Pci::{
+    AllocateIrqRx, Device, DeviceRequest, DeviceResponse, MapRx, PciMapping,
+};
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::future::Future;
 use hal::address::Address;
-use heapless::Vec;
 use libc::handle::Handle;
 use pci_types::PciAddress;
-use rokio::port::Port;
+use rokio::server::Server;
 use rtl::error::ErrorType;
 use rtl::locking::spinlock::Spinlock;
 
@@ -25,20 +27,20 @@ impl PciDevice {
             .lock()
             .device_info(address)
             .ok_or(ErrorType::InvalidArgument)?;
-        let port = Port::create()?;
+        let server = Server::create()?;
         let device = Arc::new(Spinlock::new(Self { address, bus, info }));
-        let raw_handle = port.handle().clone_handle()?;
+        let raw_handle = server.connect_handle()?;
 
         Ok((
-            Device::for_each(port, move |req| {
+            Device::for_each(server, move |req| {
                 let device = device.clone();
 
                 async move {
                     match req {
-                        DeviceRequest::Map { responder, .. } => {
+                        DeviceRequest::Map(_) => {
                             let device = device.lock();
 
-                            let mappings: Vec<PciMapping, 6> = device
+                            let mappings: Vec<PciMapping> = device
                                 .bus
                                 .lock()
                                 .mapping_address(device.address)
@@ -51,17 +53,17 @@ impl PciDevice {
                                 })
                                 .collect();
 
-                            responder.reply(mappings)?;
+                            Ok(DeviceResponse::Map(MapRx { data: mappings }))
                         }
-                        DeviceRequest::AllocateIrq { responder, .. } => {
+                        DeviceRequest::AllocateIrq(_) => {
                             let device = device.lock();
                             let irq = device.bus.lock().allocate_irq(device.address)?;
 
-                            responder.reply(irq.handle())?;
+                            Ok(DeviceResponse::AllocateIrq(AllocateIrqRx {
+                                irq: irq.handle().clone_handle()?,
+                            }))
                         }
                     }
-
-                    Ok(())
                 }
             }),
             raw_handle,

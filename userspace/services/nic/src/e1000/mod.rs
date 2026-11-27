@@ -10,7 +10,6 @@ use net::ethernet::Mac;
 use regs::E1000Error;
 use regs::E1000Regs;
 use rokio::irq::Irq;
-use rokio::port::Port;
 use rtl::error::ErrorType;
 use rx::RxBuffer;
 use spin::Mutex;
@@ -31,7 +30,7 @@ pub struct E1000 {
 impl E1000 {
     pub async fn new(ns: &NameServer) -> Result<Self, E1000Error> {
         let pci = ns.Get("pci".try_into().unwrap()).await.unwrap();
-        let pci = unsafe { Pci::new(Port::new(pci.handle)) };
+        let pci = Pci::new(pci.handle).await?;
 
         // These IDS are from QEMU
         let bfds = pci
@@ -42,9 +41,8 @@ impl E1000 {
             .await
             .unwrap();
 
-        let device = Device::new(unsafe {
-            Port::new(pci.Open(bfds.addresses[0].clone()).await.unwrap().device)
-        });
+        let address = bfds.addresses.into_iter().next().unwrap();
+        let device = Device::new(pci.Open(address).await?.device).await?;
 
         let irq = unsafe { Irq::new_from_handle(device.AllocateIrq().await?.irq) };
 

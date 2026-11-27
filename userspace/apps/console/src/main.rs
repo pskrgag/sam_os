@@ -2,7 +2,6 @@
 #![no_std]
 
 use libc::handle::Handle;
-use rokio::port::Port;
 
 mod commands;
 mod console;
@@ -10,16 +9,18 @@ mod cwd;
 
 #[rokio::main]
 async fn main(root: Option<Handle>) {
-    let nameserver = bindings_NameServer::NameServer::new(unsafe { Port::new(root.unwrap()) });
+    let nameserver = bindings_NameServer::NameServer::new(root.unwrap())
+        .await
+        .unwrap();
 
     let serial = nameserver.Get("serial".into()).await.unwrap().handle;
     let vfs = nameserver.Get("vfs".into()).await.unwrap().handle;
     let netstack = nameserver.Get("netstack".into()).await.unwrap().handle;
-    let serial_backend = bindings_Serial::Serial::new(unsafe { Port::new(serial) });
+    let serial_backend = bindings_Serial::Serial::new(serial).await.unwrap();
 
     unsafe {
         fs::init(vfs).await.unwrap();
-        socket::init(netstack);
+        socket::init(netstack).await.unwrap();
     }
 
     println!("Starting console...");

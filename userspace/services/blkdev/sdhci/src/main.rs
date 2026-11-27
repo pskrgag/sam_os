@@ -6,7 +6,6 @@ use bindings_NameServer::NameServer;
 use bindings_Pci::{Device, DeviceId, Pci};
 use hal::{address::MemRange, arch::PAGE_SIZE};
 use libc::{handle::Handle, vmm::vms::vms};
-use rokio::port::Port;
 
 mod cards;
 mod regs;
@@ -15,9 +14,9 @@ mod server;
 
 #[rokio::main]
 async fn main(nameserver: Option<Handle>) {
-    let ns = NameServer::new(unsafe { Port::new(nameserver.unwrap()) });
+    let ns = NameServer::new(nameserver.unwrap()).await.unwrap();
     let pci = ns.Get("pci".into()).await.unwrap();
-    let pci = unsafe { Pci::new(Port::new(pci.handle)) };
+    let pci = Pci::new(pci.handle).await.unwrap();
 
     // These IDS are from QEMU
     let bfds = pci
@@ -28,9 +27,10 @@ async fn main(nameserver: Option<Handle>) {
         .await
         .unwrap();
 
-    let pci_handle = Device::new(unsafe {
-        Port::new(pci.Open(bfds.addresses[0].clone()).await.unwrap().device)
-    });
+    let address = bfds.addresses.into_iter().next().unwrap();
+    let pci_handle = Device::new(pci.Open(address).await.unwrap().device)
+        .await
+        .unwrap();
 
     let res = pci_handle.Map().await.unwrap();
     assert_eq!(res.data.len(), 1);

@@ -16,6 +16,10 @@ impl VmObject {
         &self.h
     }
 
+    pub fn size(&self) -> Result<usize, ErrorType> {
+        Syscall::vmo_get_size(&self.h)
+    }
+
     pub fn get_phys_info(&self) -> Result<PhysAddr, ErrorType> {
         Syscall::vmo_get_phys_info(&self.h)
     }

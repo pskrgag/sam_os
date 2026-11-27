@@ -7,8 +7,8 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ops::Add;
 use core::ops::{BitOr, BitOrAssign};
+use rokio::mutex::Mutex;
 use rtl::error::ErrorType;
-use rtl::locking::spinlock::Spinlock;
 
 #[repr(C)]
 #[allow(dead_code)]
@@ -204,9 +204,7 @@ impl BlockDevice {
 
     /// Writes one sector of data to the backing block device
     pub async fn write_sector(&self, sector: Sector, from: &[u8]) -> Result<(), ErrorType> {
-        self.0
-            .WriteBlock(sector.0, from.try_into().unwrap())
-            .await?;
+        self.0.WriteBlock(sector.0, from.to_vec()).await?;
 
         Ok(())
     }
@@ -258,7 +256,7 @@ impl SuperBlockInner {
 
 /// Fat32 superblock structure
 pub struct SuperBlock {
-    inner: Spinlock<SuperBlockInner>,
+    inner: Mutex<SuperBlockInner>,
     /// Size of cluster
     cluster_size: usize,
     /// Size of FAT (file allocation table)
@@ -320,7 +318,7 @@ impl SuperBlock {
             root_cluster: Cluster(root_cluster),
             data_start: Sector(data_start as u32),
             sectors_per_cluster,
-            inner: Spinlock::new(
+            inner: Mutex::new(
                 SuperBlockInner::new(blk, Sector(fat_start as _), fat_length as _).await?,
             ),
         })
@@ -337,6 +335,7 @@ impl SuperBlock {
 
         self.inner
             .lock()
+            .await?
             .read_sector(sector, &mut sector_data)
             .await?;
 
@@ -406,6 +405,7 @@ impl SuperBlock {
 
         self.inner
             .lock()
+            .await?
             .read_sector(self.cluster_to_sector(cluster), to)
             .await
     }
@@ -421,6 +421,7 @@ impl SuperBlock {
 
         self.inner
             .lock()
+            .await?
             .write_sector(self.cluster_to_sector(cluster), from)
             .await?;
         Ok(())
@@ -440,6 +441,7 @@ impl SuperBlock {
     ) -> Result<Vec<Cluster>, ErrorType> {
         self.inner
             .lock()
+            .await?
             .allocate_clusters(start, num_clusters)
             .await
     }
@@ -449,6 +451,6 @@ impl SuperBlock {
         &self,
         start: Cluster,
     ) -> Result<Vec<Cluster>, ErrorType> {
-        self.inner.lock().lookup_cluster_chain(start).await
+        self.inner.lock().await?.lookup_cluster_chain(start).await
     }
 }

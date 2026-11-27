@@ -6,7 +6,6 @@ use alloc::boxed::Box;
 use alloc::string::String as AllocString;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use heapless::String;
 use rtl::error::ErrorType;
 
 pub const ATTR_NORMAL_FILE: u8 = 0b0000000;
@@ -349,9 +348,11 @@ impl DirectoryOperations for Fat32Dir {
         let mut res = vec![];
 
         self.for_each_dir_entry(|entry, _| {
-            if !entry.is_free() && let Ok(name) = entry.decoded_name() {
+            if !entry.is_free()
+                && let Ok(name) = entry.decoded_name()
+            {
                 res.push(DirEntry {
-                    name: String::try_from(name.as_str()).unwrap(),
+                    name: name.as_str().into(),
                     flags: if entry.attr == ATTR_DIRECTORY {
                         DirEntryKind::Directory
                     } else {

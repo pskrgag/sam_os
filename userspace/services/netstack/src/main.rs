@@ -7,7 +7,7 @@ use libc::handle::Handle;
 use net::ipv4::{IPv4, Ipv4Config};
 use netdev::{Netdev, Nic};
 use netstack::NetStack;
-use rokio::port::Port;
+
 use rtl::error::ErrorType;
 
 mod netdev;
@@ -17,7 +17,7 @@ mod socket;
 
 #[rokio::main]
 async fn main(root: Option<Handle>) -> Result<(), ErrorType> {
-    let ns = NameServer::new(unsafe { Port::new(root.unwrap()) });
+    let ns = NameServer::new(root.unwrap()).await?;
     let nic = Nic::new(&ns).await?;
 
     println!("Hello, net!");

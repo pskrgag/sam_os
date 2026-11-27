@@ -1,32 +1,31 @@
-use super::bindings_NameServer as bindings;
 use super::handle_table::HandleTable;
-use alloc::borrow::ToOwned;
 use alloc::sync::Arc;
-use bindings::NameServerRequest;
-use rokio::port::Port;
+use bindings_NameServer::{GetRx, NameServer, NameServerRequest, NameServerResponse, RegisterRx};
+use rokio::server::Server;
+use rtl::error::ErrorType;
 
-pub async fn start(p: Port) {
+pub async fn start(server: Server, table: Arc<HandleTable>) -> Result<(), ErrorType> {
     println!("Starting nameserver...");
 
-    let ns = Arc::new(HandleTable::new());
-
-    bindings::NameServer::for_each(p, move |request| {
-        let ns = ns.clone();
+    NameServer::for_each(server, move |request| {
+        let table = table.clone();
 
         async move {
             match request {
-                NameServerRequest::Get { value, responder } => {
-                    responder.reply(ns.get(value.name.as_str()).await)?;
+                NameServerRequest::Register(value) => {
+                    println!("Nameserver: Register '{}'", value.name);
+                    table.insert(value.name, value.handle);
+                    Ok(NameServerResponse::Register(RegisterRx {}))
                 }
-                NameServerRequest::Register { value, responder } => {
-                    ns.insert(value.name.as_str().to_owned(), value.handle);
-                    responder.reply()?;
+                NameServerRequest::Get(value) => {
+                    let handle = table.get(&value.name).await.clone_handle()?;
+                    println!("Nameserver: Get '{}'", value.name);
+                    Ok(NameServerResponse::Get(GetRx { handle }))
                 }
-            };
-
-            Ok(())
+            }
         }
     })
     .await
-    .unwrap();
 }
+
+include!(concat!(env!("OUT_DIR"), "/nameserver.rs"));

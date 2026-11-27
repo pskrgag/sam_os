@@ -1,8 +1,10 @@
-use crate::bindings_Vfs::{Directory, DirectoryRequest};
+use crate::bindings_Vfs::{
+    Directory, DirectoryRequest, DirectoryResponse, ListRx, OpenDirRx, OpenFileRx,
+};
 use crate::vfs::{CreateType, Dentry};
 use alloc::sync::Arc;
 use libc::handle::Handle;
-use rokio::port::Port;
+use rokio::server::Server;
 use rtl::error::ErrorType;
 
 pub struct OpenDirectory {
@@ -13,29 +15,26 @@ impl OpenDirectory {
     pub fn new(
         dentry: Arc<Dentry>,
     ) -> Result<(impl Future<Output = Result<(), ErrorType>> + Send, Handle), ErrorType> {
-        let port = Port::create()?;
+        let server = Server::create()?;
 
         if !dentry.is_dir() {
             return Err(ErrorType::InvalidArgument);
         }
 
-        let raw_handle = port.handle().clone_handle()?;
+        let raw_handle = server.connect_handle()?;
         let dir = Arc::new(Self { dentry });
 
         Ok((
-            Directory::for_each(port, move |req| {
+            Directory::for_each(server, move |req| {
                 let dir = dir.clone();
 
                 async move {
                     match req {
-                        DirectoryRequest::List { responder, .. } => {
+                        DirectoryRequest::List(_) => {
                             let res = dir.dentry.list().await?;
-                            let mut wire_res = heapless::Vec::new();
-
-                            wire_res.extend_from_slice(&res).unwrap();
-                            responder.reply(wire_res)?;
+                            Ok(DirectoryResponse::List(ListRx { entries: res }))
                         }
-                        DirectoryRequest::OpenFile { value, responder } => {
+                        DirectoryRequest::OpenFile(value) => {
                             let file = dir
                                 .dentry
                                 .lookup_or_create(
@@ -52,9 +51,9 @@ impl OpenDirectory {
                                 super::file::OpenFile::new(file.inode().clone())?;
 
                             rokio::executor::spawn(handler);
-                            responder.reply(&handle)?;
+                            Ok(DirectoryResponse::OpenFile(OpenFileRx { handle }))
                         }
-                        DirectoryRequest::OpenDir { value, responder } => {
+                        DirectoryRequest::OpenDir(value) => {
                             let new_dir = dir
                                 .dentry
                                 .lookup_or_create(
@@ -70,11 +69,9 @@ impl OpenDirectory {
                             let (handler, handle) = OpenDirectory::new(new_dir)?;
 
                             rokio::executor::spawn(handler);
-                            responder.reply(&handle)?;
+                            Ok(DirectoryResponse::OpenDir(OpenDirRx { handle }))
                         }
                     }
-
-                    Ok(())
                 }
             }),
             raw_handle,

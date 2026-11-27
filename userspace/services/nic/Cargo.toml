@@ -9,9 +9,6 @@ net = { path = "../../libs/net/" }
 dma = { path = "../../libs/dma/" }
 rtl = { path = "../../../rtl/" }
 hal = { path = "../../../hal/" }
-serde = { version = "1", default-features = false  }
-postcard = { version = "1.1.3", features = ["alloc", "experimental-derive"] }
-heapless = "0.7"
 rokio = { path = "../../libs/rokio" }
 downcast-rs = { version = "2.0.1", default-features = false }
 bitmask = { git = "https://github.com/pskrgag/bitmask.git", default-features = false }

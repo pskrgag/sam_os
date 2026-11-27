@@ -63,13 +63,6 @@ impl Type {
         Some(Type::Builtin(*KEYWORDS.get(name.as_str())?))
     }
 
-    pub fn as_arg(&self) -> String {
-        match self {
-            Self::Builtin(BuiltinTypes::Handle) => "&Handle".to_string(),
-            _ => self.as_rust(),
-        }
-    }
-
     pub fn as_rust(&self) -> String {
         match self {
             Self::Builtin(bt) => {
@@ -91,32 +84,15 @@ impl Type {
                 s.to_string()
             }
             Self::Array { inner, count } => format!("[{}; {count}]", inner.as_rust()),
-            Self::Sequence { inner, count } => {
+            Self::Sequence { inner, .. } => {
                 if **inner != Self::Builtin(BuiltinTypes::Char) {
-                    format!("HLVec<{inner}, {count}>", inner = inner.as_rust())
+                    format!("alloc::vec::Vec<{}>", inner.as_rust())
                 } else {
-                    format!("HLString<{count}>")
+                    "alloc::string::String".into()
                 }
             }
             Self::Struct(s) => s.name.clone(),
             Self::Enum(s) => s.name.clone(),
-        }
-    }
-
-    pub fn as_wire(&self) -> String {
-        match self {
-            Self::Builtin(BuiltinTypes::Handle) => "usize".to_string(),
-            Self::Struct(s) => format!("{}Wire", s.name.clone()),
-            Self::Enum(s) => s.inner.as_wire(),
-            Self::Array { inner, count } => format!("[{}; {count}]", inner.as_wire()),
-            Self::Sequence { inner, count } => {
-                if **inner != Self::Builtin(BuiltinTypes::Char) {
-                    format!("HLVec<{inner}, {count}>", inner = inner.as_wire())
-                } else {
-                    format!("HLString<{count}>")
-                }
-            }
-            _ => self.as_rust(),
         }
     }
 }

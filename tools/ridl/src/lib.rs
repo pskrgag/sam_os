@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::io::*;
 use std::path::Path;
 
@@ -16,46 +15,38 @@ mod error_reporter;
 use frontend::lexer::*;
 use frontend::parser::*;
 
-/// Generates binding for client side of RIDL
-pub fn generate_client<I: AsRef<Path>, O: AsRef<Path>>(idl: I, out: O) -> Result<()> {
-    let source = std::fs::read_to_string(&idl)
-        .unwrap_or_else(|_| format!("Failed to read file '{:?}'", idl.as_ref()));
-    let reporter = error_reporter::ErrorReporter::new(source.as_bytes());
-    let lexer = Lexer::new(source.as_bytes());
-    let parser = Parser::new(lexer, &reporter);
-
-    let ast = parser
-        .parse()
-        .ok_or(Error::other("Failed to parse source file"))?;
-
-    // Ensure that cargo reruns the build if it changes
-    println!("cargo::rerun-if-changed={:?}", idl.as_ref());
-
-    backend::client::compile_client(
-        ast,
-        &mut File::create(Path::new(&std::env::var("OUT_DIR").unwrap()).join(out))?,
-    );
-    Ok(())
+enum Binding {
+    Client,
+    Server,
 }
 
-/// Generates binding for server side of RIDL
-pub fn generate_server<I: AsRef<Path>, O: AsRef<Path>>(idl: I, out: O) -> Result<()> {
-    let source = std::fs::read_to_string(&idl)
-        .unwrap_or_else(|_| format!("Failed to read file '{:?}'", idl.as_ref()));
+fn generate<I: AsRef<Path>, O: AsRef<Path>>(idl: I, out: O, binding: Binding) -> Result<()> {
+    let source = std::fs::read_to_string(&idl)?;
     let reporter = error_reporter::ErrorReporter::new(source.as_bytes());
-    let lexer = Lexer::new(source.as_bytes());
-    let parser = Parser::new(lexer, &reporter);
-
+    let parser = Parser::new(Lexer::new(source.as_bytes()), &reporter);
     let ast = parser
         .parse()
         .ok_or(Error::other("Failed to parse source file"))?;
+    let mut output = Vec::new();
 
-    // Ensure that cargo reruns the build if it changes
-    println!("cargo::rerun-if-changed={:?}", idl.as_ref());
+    match binding {
+        Binding::Client => backend::client::compile_client(&ast, &mut output)?,
+        Binding::Server => backend::server::compile_server(&ast, &mut output)?,
+    }
 
-    backend::server::compile_server(
-        ast,
-        &mut File::create(Path::new(&std::env::var("OUT_DIR").unwrap()).join(out))?,
-    );
-    Ok(())
+    println!("cargo::rerun-if-changed={}", idl.as_ref().display());
+    std::fs::write(
+        Path::new(&std::env::var("OUT_DIR").unwrap()).join(out),
+        output,
+    )
+}
+
+/// Generates endpoint RPC client bindings.
+pub fn generate_client<I: AsRef<Path>, O: AsRef<Path>>(idl: I, out: O) -> Result<()> {
+    generate(idl, out, Binding::Client)
+}
+
+/// Generates endpoint RPC server dispatch and typed requests/replies.
+pub fn generate_server<I: AsRef<Path>, O: AsRef<Path>>(idl: I, out: O) -> Result<()> {
+    generate(idl, out, Binding::Server)
 }

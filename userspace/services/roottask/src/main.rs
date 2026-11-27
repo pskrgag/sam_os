@@ -2,8 +2,9 @@
 #![no_std]
 
 use alloc::string::ToString;
+use alloc::sync::Arc;
 use libc::{handle::Handle, task::Task};
-use rokio::port::Port;
+use rokio::server::Server;
 use rtl::error::ErrorType;
 
 static CPIO: &[u8] = include_bytes!(env!("CPIO_PATH"));
@@ -13,7 +14,9 @@ mod roottask;
 
 #[rokio::main]
 async fn main(_: Option<Handle>) -> Result<(), ErrorType> {
-    let p = Port::create().unwrap();
+    let table = Arc::new(handle_table::HandleTable::new());
+    let server = Server::create().unwrap();
+    let public = server.connect_handle().unwrap();
 
     for i in cpio_reader::iter_files(CPIO) {
         let elf = i.file();
@@ -25,15 +28,13 @@ async fn main(_: Option<Handle>) -> Result<(), ErrorType> {
 
         let mut task = Task::create_from_elf(elf, name.to_string()).expect("Failed to create task");
 
-        task.start(p.handle()).unwrap();
+        task.start(&public).unwrap();
         println!("Spawned '{}'", task.name());
 
         // Don't drop the last reference, since it will close a task
         core::mem::forget(task);
     }
 
-    roottask::start(p).await;
+    roottask::start(server, table).await?;
     Ok(())
 }
-
-include!(concat!(env!("OUT_DIR"), "/hello.rs"));
