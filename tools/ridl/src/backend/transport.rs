@@ -12,7 +12,7 @@ use rtl::vmm::MappingType;
 const READY: usize = 0;
 const CALL: usize = 1;
 const REPLY: usize = 2;
-const VERSION: usize = 1;
+const VERSION: usize = 2;
 
 struct Buffer {
     vm_obj: VmObject,
@@ -54,7 +54,7 @@ struct Channel {
     sequence: usize,
 }
 
-/// Serializes shared calls. Cancellation or error after acquiring the slot closes it.
+/// Serializes shared calls. Cancellation or a transport error closes the channel.
 pub struct Client {
     channel: Mutex<Option<Channel>>,
 }
@@ -115,19 +115,29 @@ impl Client {
 
         let response = channel.endpoint.receive().await?;
         let size = response.words[3];
+        let status = response.words[4];
 
-        if response.words != [REPLY, method, channel.sequence, size, 0]
+        if response.words != [REPLY, method, channel.sequence, size, status]
             || size > channel.response_size
         {
             return Err(ErrorType::InvalidArgument);
         }
 
-        let address = channel.buffer.address + channel.request_size;
-        let value = unsafe { decode(address as *const u8, size, response) }?;
+        let result = if status == 0 {
+            let address = channel.buffer.address + channel.request_size;
+            Ok(unsafe { decode(address as *const u8, size, response) }?)
+        } else {
+            if size != 0 || response.handles.iter().any(Option::is_some) {
+                return Err(ErrorType::InvalidArgument);
+            }
+
+            let error = ErrorType::try_from(status).map_err(|_| ErrorType::InvalidArgument)?;
+            Err(error)
+        };
 
         channel.sequence = next;
         *slot = Some(channel);
-        Ok(value)
+        result
     }
 }
 
@@ -198,23 +208,29 @@ impl Connection {
     }
 
     pub fn reply<T: Encode>(&mut self, value: &T) -> Result<(), ErrorType> {
+        let address = self.channel.buffer.address + self.channel.request_size;
+        let mut writer = unsafe { Writer::new(address as *mut u8, self.channel.response_size) };
+
+        value.encode(&mut writer)?;
+        self.send_reply(writer.message([0, 0, 0, writer.bytes_written(), 0]))
+    }
+
+    pub fn reply_error(&mut self, error: ErrorType) -> Result<(), ErrorType> {
+        self.send_reply(Message::new([0, 0, 0, 0, error.into()]))
+    }
+
+    fn send_reply(&mut self, mut message: Message) -> Result<(), ErrorType> {
         let method = self.pending.ok_or(ErrorType::InvalidArgument)?;
         let next = self
             .channel
             .sequence
             .checked_add(1)
             .ok_or(ErrorType::InvalidArgument)?;
-        let address = self.channel.buffer.address + self.channel.request_size;
-        let mut writer = unsafe { Writer::new(address as *mut u8, self.channel.response_size) };
 
-        value.encode(&mut writer)?;
-        self.channel.endpoint.send(&writer.message([
-            REPLY,
-            method,
-            self.channel.sequence,
-            writer.bytes_written(),
-            0,
-        ]))?;
+        message.words[0] = REPLY;
+        message.words[1] = method;
+        message.words[2] = self.channel.sequence;
+        self.channel.endpoint.send(&message)?;
         self.channel.sequence = next;
         self.pending = None;
         Ok(())

@@ -233,6 +233,10 @@ impl<T: Copy + Address + From<usize> + Ord + core::fmt::Debug> MemRange<T> {
         T::from(self.start.bits() + self.size)
     }
 
+    pub fn last(&self) -> T {
+        T::from(self.end().bits() - 1usize)
+    }
+
     pub fn contains_addr(&self, addr: T) -> bool {
         self.start <= addr && self.start.bits() + self.size > addr.bits()
     }

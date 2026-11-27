@@ -52,7 +52,15 @@ impl {name} {{
 
         writeln!(
             buf,
-            "_ => return Err(ErrorType::InvalidArgument), }}; match (method, handler(request).await?) {{"
+            r#"_ => return Err(ErrorType::InvalidArgument), }};
+                        let response = match handler(request).await {{
+                            Ok(response) => response,
+                            Err(error) => {{
+                                connection.reply_error(error)?;
+                                continue;
+                            }}
+                        }};
+                        match (method, response) {{"#
         )?;
 
         for function in interface.functions() {
