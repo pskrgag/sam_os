@@ -1,18 +1,14 @@
 use crate::mm::pmm::page_list::PageList;
 
 use super::vmo::VmObject;
-use alloc::boxed::Box;
+use adt::{Avl, AvlNode, Cursor};
 use alloc::sync::Arc;
 use core::cmp::Ordering;
-use core::ops::Bound;
-use core::pin::Pin;
-use core::ptr::NonNull;
 use hal::address::*;
 use rtl::error::ErrorType;
 use rtl::vmm::MappingType;
-use wavltree::{Linked, Links, Side, WAVLTree};
 
-#[derive(Default, Debug, Clone)]
+#[derive(Debug, Clone)]
 struct NodeState {
     min_byte: VirtAddr,
     max_byte: VirtAddr,
@@ -32,7 +28,6 @@ pub enum VmaStateInner {
 }
 
 struct Vma {
-    links: Links<Self>,
     range: MemRange<VirtAddr>,
     prot: MappingType,
     state: VmaStateInner,
@@ -54,60 +49,29 @@ impl core::fmt::Debug for Vma {
     }
 }
 
-unsafe impl Linked for Vma {
-    type Handle = Pin<Box<Self>>;
-    type Key = VirtAddr;
+impl AvlNode for Vma {
+    unsafe fn update_node(&mut self, left: Option<&Vma>, right: Option<&Vma>) {
+        let left_gap = if let Some(left) = left {
+            let gap_left = self.first_occupied_byte().bits() - left.max_byte().bits() - 1;
 
-    fn into_ptr(handle: Self::Handle) -> NonNull<Self> {
-        unsafe { NonNull::from(Box::leak(Pin::into_inner_unchecked(handle))) }
-    }
+            self.stats.min_byte = left.stats.min_byte;
+            gap_left.max(left.max_gap())
+        } else {
+            self.stats.min_byte = self.first_occupied_byte();
+            0
+        };
 
-    unsafe fn from_ptr(ptr: NonNull<Self>) -> Self::Handle {
-        unsafe { Pin::new_unchecked(Box::from_raw(ptr.as_ptr())) }
-    }
+        let right_gap = if let Some(right) = right {
+            let gap_right = right.min_byte() - self.last_occupied_byte() - 1;
 
-    unsafe fn links(ptr: NonNull<Self>) -> NonNull<wavltree::Links<Self>> {
-        ptr.map_addr(|addr| {
-            let offset = core::mem::offset_of!(Self, links);
-            addr.checked_add(offset).unwrap()
-        })
-        .cast()
-    }
+            self.stats.max_byte = right.stats.max_byte;
+            gap_right.max(right.max_gap())
+        } else {
+            self.stats.max_byte = self.last_occupied_byte();
+            0
+        };
 
-    fn get_key(&self) -> &Self::Key {
-        &self.range.start
-    }
-
-    fn after_insert(self: Pin<&mut Self>) {
-        unsafe {
-            let vma = Pin::into_inner_unchecked(self);
-
-            vma.stats.min_byte = vma.first_occupied_byte();
-            vma.stats.max_byte = vma.last_occupied_byte();
-            vma.stats.max_gap = 0;
-
-            vma.propogate_stats_to_root();
-        }
-    }
-
-    fn after_rotate(
-        self: Pin<&mut Self>,
-        mut parent: NonNull<Self>,
-        sibling: Option<NonNull<Self>>,
-        lr_child: Option<NonNull<Self>>,
-        side: Side,
-    ) {
-        unsafe {
-            let pivot = Pin::into_inner_unchecked(self);
-            let parent = parent.as_mut();
-
-            pivot.stats = parent.stats.clone();
-
-            match side {
-                Side::Left => parent.update_state(sibling, lr_child),
-                Side::Right => parent.update_state(lr_child, sibling),
-            }
-        }
+        self.stats.max_gap = left_gap.max(right_gap);
     }
 }
 
@@ -124,9 +88,12 @@ impl VmaReservation<'_> {
 impl Vma {
     pub fn new(range: MemRange<VirtAddr>, prot: MappingType, state: VmaState) -> Self {
         Self {
-            links: Links::new(),
             range,
-            stats: NodeState::default(),
+            stats: NodeState {
+                min_byte: range.start,
+                max_byte: range.last(),
+                max_gap: 0,
+            },
             prot,
             state: VmaStateInner::Valid(state),
         }
@@ -151,47 +118,10 @@ impl Vma {
     pub fn last_occupied_byte(&self) -> VirtAddr {
         (self.range.start + self.range.size - 1).into()
     }
-
-    fn propogate_stats_to_root(&mut self) {
-        let mut iter = self.links.parent();
-
-        while let Some(mut vma) = iter {
-            let vma = unsafe { vma.as_mut() };
-
-            vma.update_state(vma.links.left(), vma.links.right());
-            iter = vma.links.parent();
-        }
-    }
-
-    fn update_state(&mut self, left: Option<NonNull<Vma>>, right: Option<NonNull<Vma>>) {
-        let left_gap = if let Some(left) = left {
-            let left = unsafe { left.as_ref() };
-            let gap_left = self.first_occupied_byte().bits() - left.max_byte().bits() - 1;
-
-            self.stats.min_byte = left.stats.min_byte;
-            gap_left.max(left.max_gap())
-        } else {
-            self.stats.min_byte = self.first_occupied_byte();
-            0
-        };
-
-        let right_gap = if let Some(right) = right {
-            let right = unsafe { right.as_ref() };
-            let gap_right = right.min_byte() - self.last_occupied_byte() - 1;
-
-            self.stats.max_byte = right.stats.max_byte;
-            gap_right.max(right.max_gap())
-        } else {
-            self.stats.max_byte = self.last_occupied_byte();
-            0
-        };
-
-        self.stats.max_gap = left_gap.max(right_gap);
-    }
 }
 
 pub struct VmaList {
-    tree: WAVLTree<Vma>,
+    tree: Avl<Vma>,
     start: usize,
     size: usize,
 }
@@ -201,7 +131,7 @@ impl VmaList {
         let range = super::layout::vmm_range(loader_protocol::VmmLayoutKind::User);
 
         Self {
-            tree: WAVLTree::new(),
+            tree: Avl::new(),
             start: range.start.into(),
             size: range.size(),
         }
@@ -211,29 +141,27 @@ impl VmaList {
         let range = super::layout::vmm_range(loader_protocol::VmmLayoutKind::VmAlloc);
 
         Self {
-            tree: WAVLTree::new(),
+            tree: Avl::new(),
             start: range.start.into(),
             size: range.size,
         }
     }
 
-    fn gap_left(&self, vma: &Vma) -> usize {
-        let left = vma.links.left();
+    fn gap_left(&self, vma: &Cursor<Vma>) -> usize {
+        let left = vma.left();
 
         if let Some(left) = left {
-            let left = unsafe { left.as_ref() };
-
-            vma.first_occupied_byte() - left.max_byte() + 1
+            vma.current().unwrap().first_occupied_byte() - left.max_byte() + 1
         } else {
             0
         }
     }
 
-    fn gap_right(&self, vma: &Vma) -> usize {
-        let right = vma.links.right();
+    fn gap_right(&self, vma: &Cursor<Vma>) -> usize {
+        let right = vma.right();
 
         if let Some(right) = right {
-            unsafe { right.as_ref().min_byte() - vma.last_occupied_byte() + 1 }
+            right.min_byte() - vma.current().unwrap().last_occupied_byte() + 1
         } else {
             0
         }
@@ -254,21 +182,40 @@ impl VmaList {
                 return Err(ErrorType::InvalidArgument);
             }
 
-            // Find the lower bound for the address
-            let cursor = self
-                .tree
-                .upper_bound(Bound::Included(&VirtAddr::from_bits(base)));
+            // Find the last VMA whose start is at or below the requested address.
+            let mut cursor = self.tree.root();
 
-            // If lower bound exists, check if it contains specified range
-            if let Some(vma) = cursor.get() {
-                let right = vma.links.right();
+            while let Some(vma) = cursor.current() {
+                match vma.first_occupied_byte().bits().cmp(&base) {
+                    Ordering::Less => {
+                        if cursor.right().is_none() {
+                            break;
+                        }
+
+                        cursor.move_right();
+                    }
+                    Ordering::Greater => {
+                        if cursor.left().is_none() {
+                            cursor.move_prev();
+                            break;
+                        }
+
+                        cursor.move_left();
+                    }
+                    Ordering::Equal => break,
+                }
+            }
+
+            // If a preceding VMA exists, check whether it contains the address.
+            if let Some(vma) = cursor.current() {
+                let right = cursor.right();
 
                 if vma.range.contains_addr(base.into()) {
                     return Err(ErrorType::AlreadyExists);
                 }
 
                 let enough_space = if let Some(right) = right {
-                    unsafe { right.as_ref().range.start - base.into() >= size }
+                    right.range.start - base.into() >= size
                 } else {
                     self.start + self.size - base >= size
                 };
@@ -279,7 +226,8 @@ impl VmaList {
             } else {
                 // If it does not exists, check the range from the start of the address space to
                 // the base
-                let root = self.tree.root().get().expect("Root must exist here");
+                let cursor = self.tree.root();
+                let root = cursor.current().expect("Root must exist here");
 
                 (root.min_byte() - base.into() > size)
                     .then_some(base.into())
@@ -287,7 +235,8 @@ impl VmaList {
             }
         } else {
             // User wants to find any free rang with size.
-            let root = self.tree.root().get().expect("Root must exist here");
+            let cursor = self.tree.root();
+            let root = cursor.current().expect("Root must exist here");
 
             if root.max_gap() == 0 {
                 // There is no gaps in current sub-tree. It's can be because of
@@ -319,45 +268,35 @@ impl VmaList {
                     Err(ErrorType::NoMemory)
                 }
             } else {
-                let can_insert_here = |vma: &Vma, size: usize| -> Option<VirtAddr> {
-                    unsafe {
-                        if self.gap_left(vma) >= size {
-                            Some((vma.links.left().unwrap().as_ref().max_byte() + 1).into())
-                        } else if self.gap_right(vma) >= size {
-                            Some((vma.last_occupied_byte() + 1).into())
-                        } else {
-                            None
-                        }
+                let can_insert_here = |cursor: &Cursor<Vma>, size: usize| -> Option<VirtAddr> {
+                    if self.gap_left(cursor) >= size {
+                        Some((cursor.left().unwrap().max_byte() + 1).into())
+                    } else if self.gap_right(cursor) >= size {
+                        Some((cursor.current().unwrap().last_occupied_byte() + 1).into())
+                    } else {
+                        None
                     }
                 };
 
-                let mut root = self.tree.root().get();
+                let mut cursor = self.tree.root();
 
-                while let Some(vma) = root {
-                    if let Some(start) = can_insert_here(vma, size) {
+                while cursor.current().is_some() {
+                    if let Some(start) = can_insert_here(&cursor, size) {
                         return Ok(start);
                     }
 
-                    if vma.links.left().is_none() && vma.links.right().is_none() {
+                    if cursor.left().is_none() && cursor.right().is_none() {
                         break;
                     }
 
-                    unsafe {
-                        if let Some(left) = vma.links.left()
-                            && left.as_ref().max_gap() >= size
-                        {
-                            root = Some(left.as_ref());
-                            continue;
-                        }
+                    if let Some(left) = cursor.left() && left.max_gap() >= size {
+                        cursor.move_left();
+                        continue;
                     }
 
-                    unsafe {
-                        if let Some(right) = vma.links.right()
-                            && right.as_ref().max_gap() >= size
-                        {
-                            root = Some(right.as_ref());
-                            continue;
-                        }
+                    if let Some(right) = cursor.right() && right.max_gap() >= size {
+                        cursor.move_right();
+                        continue;
                     }
 
                     break;
@@ -365,7 +304,7 @@ impl VmaList {
 
                 // We can only insert at the end or at the beginning here
 
-                let root = root.unwrap();
+                let root = cursor.current().unwrap();
 
                 if root.min_byte().bits() - self.start >= size {
                     return Ok(self.start.into());
@@ -385,13 +324,9 @@ impl VmaList {
         range: MemRange<VirtAddr>,
         mt: MappingType,
     ) -> Result<(), ErrorType> {
-        let mut cursor = self.tree.lower_bound_mut(Bound::Included(&range.start()));
+        let mut cursor = self.tree.lower_bound_mut(&range.start());
 
-        if let Some(vma) = cursor.get_mut()
-            && vma.range == range
-        {
-            let vma = unsafe { Pin::into_inner_unchecked(vma) };
-
+        if let Some(vma) = cursor.current() && vma.range == range {
             vma.prot = mt;
             Ok(())
         } else {
@@ -419,10 +354,10 @@ impl VmaList {
         state: VmaState,
     ) -> Result<VirtAddr, ErrorType> {
         debug_assert!(range.start().is_page_aligned());
+        let vma = Vma::new(range, mt, state);
+        let inserted = self.tree.insert(vma).map_err(|_| ErrorType::NoMemory)?;
 
-        let vma = Box::try_new(Vma::new(range, mt, state)).map_err(|_| ErrorType::NoMemory)?;
-
-        self.tree.insert(vma.into());
+        debug_assert!(inserted);
         Ok(range.start())
     }
 
@@ -446,12 +381,8 @@ impl VmaList {
             return Ok(());
         }
 
-        let mut cursor = self.tree.lower_bound_mut(Bound::Included(&range.start()));
-        if let Some(vma) = cursor.get()
-            && vma.range == range
-        {
-            let mut vma = unsafe { Pin::into_inner_unchecked(cursor.remove().unwrap()) };
-
+        let mut cursor = self.tree.lower_bound_mut(&range.start());
+        if let Some(vma) = cursor.current() && vma.range == range {
             let VmaStateInner::Valid(state) =
                 core::mem::replace(&mut vma.state, VmaStateInner::Invalid)
             else {
@@ -472,9 +403,21 @@ impl PartialEq for Vma {
     }
 }
 
+impl PartialEq<VirtAddr> for Vma {
+    fn eq(&self, other: &VirtAddr) -> bool {
+        self.range.start() == *other
+    }
+}
+
 impl PartialOrd for Vma {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
+    }
+}
+
+impl PartialOrd<VirtAddr> for Vma {
+    fn partial_cmp(&self, other: &VirtAddr) -> Option<Ordering> {
+        Some(self.range.start().cmp(other))
     }
 }
 
