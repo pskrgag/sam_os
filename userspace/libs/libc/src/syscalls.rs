@@ -11,7 +11,6 @@ use rtl::error::ErrorType;
 use rtl::handle::Handle as RawHandle;
 use rtl::ipc::endpoint::Message;
 use rtl::ipc::server::Request;
-use rtl::ipc::IpcMessage;
 use rtl::irq::IrqTrigger;
 use rtl::signal::{Signals, WaitEntry};
 use rtl::syscalls::SyscallList;
@@ -20,7 +19,6 @@ use rtl::vmm::MappingType;
 pub enum Syscall<'a> {
     Write(&'a str),
     Yield,
-    CreatePort(RawHandle),
     CreateServer(RawHandle),
     EndpointSend(RawHandle, *const Message),
     EndpointReceive(RawHandle, *mut Message),
@@ -41,10 +39,6 @@ pub enum Syscall<'a> {
     TaskStart(RawHandle, VirtAddr, RawHandle),
     VmsHandle(RawHandle),
     CloseHandle(RawHandle),
-    PortCall(RawHandle, *mut IpcMessage<'a>),
-    PortSend(RawHandle, *mut IpcMessage<'a>),
-    PortReply(RawHandle, RawHandle, *const IpcMessage<'a>),
-    PortReceive(RawHandle, *mut IpcMessage<'a>),
     CloneHandle(RawHandle),
     GetFdt,
     ObjectWait(RawHandle, Signals),
@@ -63,10 +57,6 @@ impl<'a> Syscall<'a> {
 
     pub fn sys_yield() {
         unsafe { syscall(Self::Yield.as_args()).unwrap() };
-    }
-
-    pub fn create_port(h: &Handle) -> Result<Handle, ErrorType> {
-        unsafe { syscall(Self::CreatePort(h.as_raw()).as_args()).map(Handle::new) }
     }
 
     pub fn create_server(h: &Handle) -> Result<Handle, ErrorType> {
@@ -168,18 +158,6 @@ impl<'a> Syscall<'a> {
         unsafe { syscall(Self::CloseHandle(h).as_args()).map(|_| ()) }
     }
 
-    pub fn port_call(h: &Handle, msg: *mut IpcMessage<'a>) -> Result<usize, ErrorType> {
-        unsafe { syscall(Self::PortCall(h.as_raw(), msg).as_args()) }
-    }
-
-    pub fn port_send(h: &Handle, msg: *mut IpcMessage<'a>) -> Result<(), ErrorType> {
-        unsafe { syscall(Self::PortSend(h.as_raw(), msg).as_args()).map(|_| ()) }
-    }
-
-    pub fn port_receive(h: &Handle, msg: *mut IpcMessage<'a>) -> Result<usize, ErrorType> {
-        unsafe { syscall(Self::PortReceive(h.as_raw(), msg).as_args()) }
-    }
-
     pub fn clone_handle(h: &Handle) -> Result<Handle, ErrorType> {
         unsafe { syscall(Self::CloneHandle(h.as_raw()).as_args()).map(Handle::new) }
     }
@@ -218,29 +196,6 @@ impl<'a> Syscall<'a> {
         unsafe { syscall(Self::TimerArm(timer.as_raw(), deadline).as_args()).map(|_| ()) }
     }
 
-    pub fn port_reply(
-        h: &Handle,
-        reply_port: Handle,
-        msg: *const IpcMessage<'a>,
-    ) -> Result<(), ErrorType> {
-        unsafe {
-            syscall(
-                Self::PortReply(
-                    h.as_raw(),
-                    {
-                        let raw = reply_port.as_raw();
-
-                        core::mem::forget(reply_port);
-                        raw
-                    },
-                    msg,
-                )
-                .as_args(),
-            )
-            .map(|_| ())
-        }
-    }
-
     pub fn as_args(self) -> [usize; 8] {
         match self {
             Syscall::Write(string) => [
@@ -253,9 +208,6 @@ impl<'a> Syscall<'a> {
                 0,
                 0,
             ],
-            Syscall::CreatePort(handle) => {
-                [SyscallList::CreatePort.into(), handle, 0, 0, 0, 0, 0, 0]
-            }
             Syscall::CreateServer(handle) => {
                 [SyscallList::CreateServer.into(), handle, 0, 0, 0, 0, 0, 0]
             }
@@ -418,46 +370,6 @@ impl<'a> Syscall<'a> {
             Syscall::CloseHandle(handle) => {
                 [SyscallList::CloseHandle.into(), handle, 0, 0, 0, 0, 0, 0]
             }
-            Syscall::PortCall(handle, msg) => [
-                SyscallList::PortCall.into(),
-                handle,
-                msg as *mut _ as usize,
-                0,
-                0,
-                0,
-                0,
-                0,
-            ],
-            Syscall::PortSend(handle, msg) => [
-                SyscallList::PortSend.into(),
-                handle,
-                msg as *mut _ as usize,
-                0,
-                0,
-                0,
-                0,
-                0,
-            ],
-            Syscall::PortReceive(handle, msg) => [
-                SyscallList::PortReceive.into(),
-                handle,
-                msg as *mut _ as usize,
-                0,
-                0,
-                0,
-                0,
-                0,
-            ],
-            Syscall::PortReply(handle, reply_port, msg) => [
-                SyscallList::PortReply.into(),
-                handle,
-                reply_port,
-                msg as *const _ as usize,
-                0,
-                0,
-                0,
-                0,
-            ],
             Syscall::VmsHandle(h) => [SyscallList::TaskGetVms.into(), h, 0, 0, 0, 0, 0, 0],
             Syscall::Yield => [SyscallList::Yield.into(), 0, 0, 0, 0, 0, 0, 0],
             Syscall::CloneHandle(h) => [SyscallList::CloneHandle.into(), h, 0, 0, 0, 0, 0, 0],

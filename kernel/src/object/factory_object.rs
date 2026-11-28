@@ -1,4 +1,3 @@
-use super::port_object::Port;
 use crate::drivers::irq::IntId;
 use crate::ipc::server::Server;
 use crate::irq::IrqObject;
@@ -6,7 +5,6 @@ use crate::mm::vmm::vmo::VmObject;
 use crate::object::KernelObjectBase;
 use crate::object::capabilities::{Capability, CapabilityMask};
 use crate::object::handle::Handle;
-use crate::sched::current;
 use crate::sched::timer_object::TimerObject;
 use crate::tasks::task::{Task, TaskName};
 use alloc::sync::Arc;
@@ -38,13 +36,6 @@ impl Factory {
         let handle = Handle::new(task, CapabilityMask::any());
 
         Ok(handle)
-    }
-
-    pub fn create_port(&self) -> Result<Handle, ErrorType> {
-        let task = current().task();
-        let port = Port::new(task.clone()).ok_or(ErrorType::NoMemory)?;
-
-        Ok(Handle::new(port, Port::full_caps()))
     }
 
     pub fn create_server(&self) -> Result<Handle, ErrorType> {

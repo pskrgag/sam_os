@@ -7,7 +7,6 @@ pub mod endpoint;
 pub mod executor;
 pub mod irq;
 pub mod mutex;
-pub mod port;
 pub mod server;
 pub mod timer;
 pub use rokio_proc::*;

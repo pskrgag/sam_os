@@ -6,7 +6,6 @@ use crate::object::{
     capabilities::{Capability, CapabilityMask},
     factory_object::Factory,
     handle::Handle,
-    port_object::Port,
     {WaitManyArg, wait_many},
 };
 use crate::{
@@ -26,7 +25,7 @@ use rtl::handle::{HANDLE_INVALID, HandleBase};
 use rtl::ipc::server::Request as ConnectionRequest;
 use rtl::signal::{Signal, Signals, WaitEntry};
 use rtl::vmm::MappingType;
-use rtl::{error::ErrorType, ipc::IpcMessage, syscalls::SyscallList};
+use rtl::{error::ErrorType, syscalls::SyscallList};
 
 #[derive(Debug)]
 pub struct SyscallArgs {
@@ -90,15 +89,6 @@ pub async fn do_syscall(args: SyscallArgs) -> Result<usize, ErrorType> {
                 .ok_or(ErrorType::InvalidHandle)?;
 
             Ok(table.add(factory.create_task(name.as_str())?))
-        }
-        SyscallList::CreatePort => {
-            let mut table = task.handle_table().await?;
-            let factory = table
-                .find::<Factory>(args.arg(0), CapabilityMask::any())
-                .ok_or(ErrorType::InvalidHandle)?;
-
-            let handle = factory.create_port()?;
-            Ok(table.add(handle))
         }
         SyscallList::CreateServer => {
             let mut table = task.handle_table().await?;
@@ -340,54 +330,6 @@ pub async fn do_syscall(args: SyscallArgs) -> Result<usize, ErrorType> {
             let vms = task.vms();
 
             Ok(table.add(Handle::new(vms.clone(), CapabilityMask::any())))
-        }
-        SyscallList::PortCall => {
-            let port = {
-                let table = task.handle_table().await?;
-
-                table
-                    .find::<Port>(args.arg(0), CapabilityMask::from(Capability::Call))
-                    .ok_or(ErrorType::InvalidHandle)?
-            };
-
-            port.call(UserPtr::new(args.arg::<usize>(1) as *mut IpcMessage))
-                .await
-        }
-        SyscallList::PortReply => {
-            let msg = UserPtr::new(args.arg::<usize>(2) as *mut IpcMessage);
-            let port = {
-                let table = task.handle_table().await?;
-
-                table
-                    .find::<Port>(args.arg(0), CapabilityMask::from(Capability::Send))
-                    .ok_or(ErrorType::InvalidHandle)?
-            };
-
-            port.reply(args.arg(1), msg).await.map(|_| 0)
-        }
-        SyscallList::PortReceive => {
-            let in_msg = UserPtr::new(args.arg::<usize>(1) as *mut IpcMessage);
-            let port = {
-                let table = task.handle_table().await?;
-
-                table
-                    .find::<Port>(args.arg(0), CapabilityMask::from(Capability::Receive))
-                    .ok_or(ErrorType::InvalidHandle)?
-            };
-
-            port.receive(in_msg).await
-        }
-        SyscallList::PortSend => {
-            let in_msg = UserPtr::new(args.arg::<usize>(1) as *mut IpcMessage);
-            let port = {
-                let table = task.handle_table().await?;
-
-                table
-                    .find::<Port>(args.arg(0), CapabilityMask::from(Capability::Receive))
-                    .ok_or(ErrorType::InvalidHandle)?
-            };
-
-            port.send(in_msg).await.map(|_| 0)
         }
         SyscallList::CloseHandle => {
             let mut table = task.handle_table().await?;

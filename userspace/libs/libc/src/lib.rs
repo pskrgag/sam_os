@@ -8,7 +8,6 @@ pub mod endpoint;
 pub mod factory;
 pub mod handle;
 pub mod irq;
-pub mod port;
 pub mod server;
 pub mod stdio;
 pub mod syscalls;

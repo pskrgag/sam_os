@@ -16,7 +16,6 @@ pub mod handle;
 pub mod handle_table;
 
 pub mod factory_object;
-pub mod port_object;
 
 /// Callback that is called on event
 struct Observer {
