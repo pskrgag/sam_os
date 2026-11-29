@@ -5,17 +5,21 @@ use crate::object::factory_object::FACTORY;
 use crate::object::handle::Handle;
 use crate::object::handle_table::HandleTable;
 use crate::object::KernelObjectBase;
+use crate::sched::insert;
 use crate::sched::{current, current_task};
 use crate::sync::{async_mutex::MutexGuard, Mutex, Spinlock};
 use crate::tasks::thread::Thread;
 use alloc::collections::LinkedList;
 use alloc::sync::Arc;
+use core::sync::atomic::{AtomicU16, Ordering};
 use hal::address::VirtAddr;
 use heapless::String;
 use rtl::error::ErrorType;
 use rtl::handle::HandleBase;
 use rtl::signal::Signal;
 use spin::Once;
+
+static ID_THREAD: AtomicU16 = AtomicU16::new(1);
 
 pub struct TaskInner {
     threads: LinkedList<Arc<Thread>>,
@@ -36,7 +40,11 @@ impl TaskInner {
     }
 
     pub fn start(&mut self) -> Result<(), ErrorType> {
-        self.threads.front().unwrap().start_user()
+        let thread = self.threads.front().unwrap();
+
+        thread.start_user()?;
+        insert(thread.clone());
+        Ok(())
     }
 }
 
@@ -114,19 +122,17 @@ impl Task {
         self.inner.lock().start()
     }
 
-    pub async fn start_kernel_thread<F: Future<Output = ()> + 'static>(
+    pub async fn start_kernel_thread<F: Future<Output = ()> + 'static + Send>(
         self: Arc<Self>,
         f: F,
     ) -> Result<(), ErrorType> {
-        use core::sync::atomic::{AtomicU16, Ordering};
-
-        static ID_THREAD: AtomicU16 = AtomicU16::new(1);
-
         let thread = Thread::new(self.clone(), ID_THREAD.fetch_add(1, Ordering::Relaxed))
             .await
             .ok_or(ErrorType::NoMemory)?;
 
-        thread.start_kernel(f).await
+        thread.start_kernel(f).await?;
+        insert(thread);
+        Ok(())
     }
 
     pub async fn start(
@@ -134,10 +140,6 @@ impl Task {
         ep: VirtAddr,
         obj: Option<Handle>,
     ) -> Result<(), ErrorType> {
-        use core::sync::atomic::{AtomicU16, Ordering};
-
-        static ID_THREAD: AtomicU16 = AtomicU16::new(1);
-
         let init_thread = Thread::new(self.clone(), ID_THREAD.fetch_add(1, Ordering::Relaxed))
             .await
             .ok_or(ErrorType::NoMemory)?;

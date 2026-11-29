@@ -4,6 +4,8 @@ use core::fmt::{Debug, Formatter};
 use core::ops::{Deref, DerefMut};
 use rtl::error::ErrorType;
 
+unsafe impl<T: Send> Send for Vec<T> {}
+
 pub struct Vec<T>(alloc::vec::Vec<T>);
 
 impl<T> Deref for Vec<T> {

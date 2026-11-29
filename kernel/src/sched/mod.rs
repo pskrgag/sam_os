@@ -3,14 +3,13 @@ use crate::drivers::irq::irq_dispatch;
 use crate::syscalls::do_syscall;
 use crate::tasks::task::Task;
 use crate::tasks::thread::Thread;
-use aarch64_cpu::registers::{ELR_EL1, ESR_EL1, FAR_EL1, Readable};
+use aarch64_cpu::registers::{Readable, ELR_EL1, ESR_EL1, FAR_EL1};
 use alloc::sync::Arc;
-use core::cell::LazyCell;
-use rtl::error::ErrorType;
-use runtime::executor::Executor;
+use core::task::{Context as PollContext, Poll, Waker};
+use schedulers::{fair, SchedEntity, Scheduler};
 
 pub mod current;
-pub mod runtime;
+pub mod schedulers;
 pub mod ticks;
 pub mod timer;
 pub mod timer_object;
@@ -29,31 +28,68 @@ pub fn current_task() -> Arc<Task> {
     current().task().clone()
 }
 
-pub struct Scheduler {
-    rq: Executor,
-}
+pub fn insert(thread: Arc<Thread>) {
+    let se = thread.se();
 
-percpu_global!(
-    pub static SCHEDULER: LazyCell<Scheduler> = LazyCell::new(Scheduler::new);
-);
-
-impl Scheduler {
-    pub fn new() -> Self {
-        Self {
-            rq: Executor::new(),
+    match *se {
+        SchedEntity::Fair(_) => {
+            // Drop the lock before insert
+            drop(se);
+            fair::FAIR.insert(thread);
         }
     }
 }
 
-pub fn spawn<F: Future<Output = ()> + 'static>(
-    future: F,
-    thread: Arc<Thread>,
-) -> Result<(), ErrorType> {
-    SCHEDULER.per_cpu_var_get_mut().rq.add(future, thread)
+pub fn run_nonblocking<F: Future<Output = ()>>(future: F) {
+    let mut context = PollContext::from_waker(Waker::noop());
+    let mut future = core::pin::pin!(future);
+
+    match future.as_mut().poll(&mut context) {
+        Poll::Pending => panic!("Oh no you lied to us"),
+        Poll::Ready(()) => {}
+    }
 }
 
 pub fn run() {
-    SCHEDULER.per_cpu_var_get_mut().rq.run();
+    use crate::sched::current::set_current;
+
+    loop {
+        while let Some(thread) = fair::FAIR.pick() {
+            set_current(thread.clone());
+            thread.task().vms().switch_to();
+
+            let mut future = thread.take_future().unwrap();
+            let mut ctx = PollContext::from_waker(thread.waker());
+
+            match future.as_mut().poll(&mut ctx) {
+                Poll::Ready(_) => {
+                    // Thread is dead. Remove the thread
+                    todo!()
+                }
+                Poll::Pending => {
+                    // Account for the runtime
+                    fair::FAIR.put_prev_task(&thread);
+
+                    // Return future back
+                    thread.put_future(future);
+
+                    // If it was woken during execution (preemption), we have to insert it back
+                    if thread.wake_pending() {
+                        fair::FAIR.insert(thread.clone());
+                    } else {
+                        thread.set_sleeping();
+                    }
+                }
+            }
+        }
+
+        info!("No tasks\n");
+
+        // TODO: idle thread?
+        unsafe {
+            core::arch::asm!("wfi");
+        }
+    }
 }
 
 pub async fn userspace_loop(thread: Arc<Thread>) {

@@ -113,6 +113,22 @@ impl SpinLockInner {
     }
 }
 
+impl<'a, T> SpinlockGuard<'a, T> {
+    pub fn map<U, F>(orig: Self, f: F) -> SpinlockGuard<'a, U>
+    where
+        F: FnOnce(&mut T) -> &mut U,
+    {
+        let res = SpinlockGuard {
+            lock: orig.lock,
+            data: f(unsafe { &mut *(orig.data as *mut T) }),
+            flags: orig.flags,
+        };
+
+        core::mem::forget(orig);
+        res
+    }
+}
+
 impl<'a, T> Deref for SpinlockGuard<'a, T> {
     type Target = T;
     fn deref(&self) -> &T {

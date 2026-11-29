@@ -187,12 +187,16 @@ pub struct WaitManyArg {
     pub pending: Signals,
 }
 
+unsafe impl Send for WaitManyArg {}
+
 pub async fn wait_many(entries: &mut Vec<WaitManyArg>) -> Result<(), ErrorType> {
     struct Registration {
         obj: Arc<dyn KernelObject + Send>,
         pending: Arc<AtomicU8>,
         token: ObserverToken,
     }
+
+    unsafe impl Send for Registration {}
 
     struct WaitMany<'a> {
         entries: &'a mut Vec<WaitManyArg>,

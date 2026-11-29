@@ -56,9 +56,7 @@ impl TimerQueue {
     fn insert(&mut self, mut t: Timer) {
         let mut cursor = self.queue.cursor_front_mut();
 
-        while let Some(cur) = cursor.current()
-            && cur < &mut t
-        {
+        while let Some(cur) = cursor.current() && cur < &mut t {
             cursor.move_next();
         }
 
@@ -68,9 +66,7 @@ impl TimerQueue {
     fn cancel(&mut self, handle: TimerHandle) {
         let mut cursor = self.queue.cursor_front_mut();
 
-        while let Some(cur) = cursor.current()
-            && cur.handle.0 != handle.0
-        {
+        while let Some(cur) = cursor.current() && cur.handle.0 != handle.0 {
             cursor.move_next();
         }
 

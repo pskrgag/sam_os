@@ -19,10 +19,10 @@ pub fn get_current_raw() -> Option<*const Thread> {
     if !percpu_ready() {
         None
     } else {
-        CURRENT.per_cpu_var_get().clone().map(|x| Arc::as_ptr(&x))
+        CURRENT.per_cpu_var_get().as_ref().map(Arc::as_ptr)
     }
 }
 
 pub fn set_current(cur: Arc<Thread>) {
-    *CURRENT.per_cpu_var_get_mut() = Some(cur);
+    let _old = CURRENT.per_cpu_var_get_mut().replace(cur);
 }

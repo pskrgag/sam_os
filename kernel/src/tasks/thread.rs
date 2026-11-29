@@ -1,14 +1,17 @@
 use super::task::Task;
 use crate::arch::regs::Context;
 use crate::object::KernelObjectBase;
-use crate::sched::spawn;
+use crate::sched::schedulers::{fair::FairEntity, SchedEntity};
+use crate::sync::spinlock::SpinlockGuard;
 use crate::sync::Spinlock;
 use crate::tasks::task::kernel_task;
 use alloc::boxed::Box;
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
+use bitmask::bitmask;
+use core::mem::ManuallyDrop;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicUsize, Ordering};
-use core::task::{Context as PollContext, Poll, Waker};
+use core::task::{Context as PollContext, Poll, RawWaker, RawWakerVTable, Waker};
 use core::time::Duration;
 use hal::address::*;
 use hal::arch::PAGE_SIZE;
@@ -16,22 +19,23 @@ use rtl::error::ErrorType;
 use rtl::linker_var;
 use rtl::signal::Signal;
 use rtl::vmm::MappingType;
+use spin::Once;
 
 const USER_THREAD_STACK_PAGES: usize = 2000;
 const KERNEL_STACK_PAGES: usize = 100;
-const RR_TICKS: usize = 10;
 
-#[derive(PartialEq, Copy, Clone, Debug)]
-pub enum ThreadType {
-    Undef,
-    Kernel,
-    User,
+bitmask! {
+    pub mask ThreadFlags: u8 where flags ThreadFlag {
+        None = 0,
+        NeedResched = (1 << 0),
+        WakePending = (1 << 1),
+    }
 }
 
 pub struct ThreadInner {
     arch_ctx: Option<Context>,
     stack: MemRange<VirtAddr>,
-    waker: Option<Waker>,
+    flags: ThreadFlags,
 }
 
 impl ThreadInner {
@@ -39,17 +43,7 @@ impl ThreadInner {
         Self {
             arch_ctx: None,
             stack,
-            waker: None,
-        }
-    }
-
-    pub fn set_waker(&mut self, waker: Waker) {
-        self.waker = Some(waker);
-    }
-
-    pub fn wake(&mut self) {
-        if let Some(x) = self.waker.take() {
-            x.wake()
+            flags: ThreadFlag::None.into(),
         }
     }
 
@@ -64,6 +58,17 @@ impl ThreadInner {
     pub fn set_context(&mut self, ctx: Context) {
         self.arch_ctx = Some(ctx)
     }
+
+    pub fn check_clear_flags(&mut self, flags: ThreadFlags) -> ThreadFlags {
+        let res = self.flags & flags;
+
+        self.flags &= !flags;
+        res
+    }
+
+    pub fn set_flags(&mut self, flags: ThreadFlags) {
+        self.flags |= flags;
+    }
 }
 
 #[derive(PartialEq, Copy, Clone, Debug)]
@@ -72,27 +77,22 @@ pub enum ThreadState {
     Initialized = 0,
     Running = 1,
     Sleeping = 2,
-    NeedResched = 3,
-    Dying = 4,
-    Dead = 5,
+    Dying = 3,
+    Dead = 4,
 }
 
-#[derive(PartialEq, Copy, Clone, Debug)]
-#[repr(usize)]
-pub enum ThreadSleepReason {
-    None = 0,
-    Mutex = 1,
-    WaitQueue = 2,
-    Event = 3,
-}
+impl TryFrom<usize> for ThreadState {
+    type Error = ErrorType;
 
-#[repr(transparent)]
-#[derive(Clone)]
-pub struct ThreadRawState(usize);
-
-impl From<ThreadRawState> for usize {
-    fn from(state: ThreadRawState) -> usize {
-        state.0
+    fn try_from(value: usize) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Initialized),
+            1 => Ok(Self::Running),
+            2 => Ok(Self::Sleeping),
+            3 => Ok(Self::Dying),
+            4 => Ok(Self::Dead),
+            _ => Err(ErrorType::InvalidArgument),
+        }
     }
 }
 
@@ -101,25 +101,66 @@ pub struct Thread {
     task: Arc<Task>,
     preemtion: AtomicUsize,
     inner: Spinlock<ThreadInner>,
+    future: Spinlock<Option<Pin<Box<dyn Future<Output = ()> + Send>>>>,
+    se: Spinlock<SchedEntity>,
+    waker: Once<ThreadWaker>,
     base: KernelObjectBase,
     state: AtomicUsize,
-    pub ticks: AtomicUsize,
     preemtion_counter: AtomicUsize,
 }
 
 crate::kernel_object!(Thread, Signal::None.into());
 
-impl ThreadRawState {
-    fn get_state(&self) -> ThreadState {
-        unsafe { core::mem::transmute((self.0 >> 16) & 0xFFFF) }
+struct ThreadWaker {
+    waker: Waker,
+    wake: fn(Arc<Thread>),
+}
+
+impl ThreadWaker {
+    const VTABLE: RawWakerVTable =
+        RawWakerVTable::new(Self::clone, Self::wake, Self::wake_by_ref, Self::drop);
+
+    unsafe fn clone(data: *const ()) -> RawWaker {
+        let weak = ManuallyDrop::new(unsafe { Weak::<Thread>::from_raw(data.cast()) });
+        let cloned = Weak::clone(&weak);
+
+        RawWaker::new(Weak::into_raw(cloned).cast(), &Self::VTABLE)
     }
 
-    fn get_sleep_reason(&self) -> ThreadSleepReason {
-        unsafe { core::mem::transmute(self.0 & 0xFFFF) }
+    unsafe fn wake(data: *const ()) {
+        let weak = unsafe { Weak::<Thread>::from_raw(data.cast()) };
+
+        Self::notify(&weak);
     }
 
-    fn from_raw_parts(state: ThreadState, sleep: ThreadSleepReason) -> Self {
-        Self((state as usize) << 16 | sleep as usize)
+    unsafe fn wake_by_ref(data: *const ()) {
+        let weak = ManuallyDrop::new(unsafe { Weak::<Thread>::from_raw(data.cast()) });
+
+        Self::notify(&weak);
+    }
+
+    unsafe fn drop(data: *const ()) {
+        drop(unsafe { Weak::<Thread>::from_raw(data.cast()) });
+    }
+
+    fn notify(weak: &Weak<Thread>) {
+        if let Some(thread) = weak.upgrade() {
+            if matches!(thread.state(), ThreadState::Dying | ThreadState::Dead) {
+                return;
+            }
+
+            thread
+                .inner
+                .lock_irqsave()
+                .set_flags(ThreadFlag::WakePending.into());
+
+            if thread.state() == ThreadState::Sleeping {
+                thread.set_running();
+
+                let cached = thread.waker.get().unwrap();
+                (cached.wake)(thread);
+            }
+        }
     }
 }
 
@@ -137,15 +178,14 @@ impl Thread {
                 kernel_stack,
                 KERNEL_STACK_PAGES * PAGE_SIZE,
             ))),
-            ticks: RR_TICKS.into(),
+            se: Spinlock::new(SchedEntity::Fair(FairEntity::new(1))),
             preemtion: AtomicUsize::new(0),
             task,
-            state: AtomicUsize::new(
-                ThreadRawState::from_raw_parts(ThreadState::Initialized, ThreadSleepReason::None)
-                    .into(),
-            ),
+            state: AtomicUsize::new(ThreadState::Initialized as usize),
             base: KernelObjectBase::new(),
             preemtion_counter: 0.into(),
+            future: Spinlock::new(None),
+            waker: Once::new(),
         })
         .ok()
     }
@@ -160,15 +200,14 @@ impl Thread {
         Arc::try_new(Self {
             id: 0,
             inner: Spinlock::new(ThreadInner::new(MemRange::new(stack_start.into(), 0x50000))),
-            ticks: RR_TICKS.into(),
             preemtion: AtomicUsize::new(0),
             task: kernel_task().clone(),
-            state: AtomicUsize::new(
-                ThreadRawState::from_raw_parts(ThreadState::Running, ThreadSleepReason::None)
-                    .into(),
-            ),
+            state: AtomicUsize::new(ThreadState::Initialized as usize),
             base: KernelObjectBase::new(),
             preemtion_counter: 0.into(),
+            future: Spinlock::new(None),
+            se: Spinlock::new(SchedEntity::Fair(FairEntity::new(1))),
+            waker: Once::new(),
         })
         .ok()
     }
@@ -181,7 +220,27 @@ impl Thread {
         &self.task
     }
 
-    pub async fn start_kernel<F: Future<Output = ()> + 'static>(
+    pub fn init_waker(self: &Arc<Self>, wake: fn(Arc<Thread>)) {
+        self.waker.call_once(|| {
+            let weak = Arc::downgrade(self);
+            let raw = RawWaker::new(Weak::into_raw(weak).cast(), &ThreadWaker::VTABLE);
+
+            ThreadWaker {
+                waker: unsafe { Waker::from_raw(raw) },
+                wake,
+            }
+        });
+    }
+
+    pub fn waker(&self) -> &Waker {
+        &self
+            .waker
+            .get()
+            .expect("Thread waker is not initialized")
+            .waker
+    }
+
+    pub async fn start_kernel<F: Future<Output = ()> + Send + 'static>(
         self: &Arc<Thread>,
         f: F,
     ) -> Result<(), ErrorType> {
@@ -191,19 +250,18 @@ impl Thread {
             .await
             .expect("Failed to allocate kernel stack");
 
-        let mut inner = self.inner.lock();
+        let mut inner = self.inner.lock_irqsave();
 
         inner.init_context(
             VirtAddr::null(),
             VirtAddr::from(user_stack.bits() + USER_THREAD_STACK_PAGES * PAGE_SIZE),
             0x0,
         );
+        drop(inner);
 
+        self.set_future(f)?;
         self.set_running();
-        spawn(
-            Box::into_pin(Box::try_new(f).map_err(|_| ErrorType::NoMemory)?),
-            self.clone(),
-        )
+        Ok(())
     }
 
     pub async fn init_user(self: &Arc<Thread>, ep: VirtAddr, args: Option<usize>) {
@@ -213,7 +271,7 @@ impl Thread {
             .await
             .expect("Failed to allocate user stack");
 
-        let mut inner = self.inner.lock();
+        let mut inner = self.inner.lock_irqsave();
 
         inner.init_context(
             ep,
@@ -222,38 +280,53 @@ impl Thread {
         );
     }
 
-    fn set_state(self: &Arc<Self>, state: ThreadState, sleep: ThreadSleepReason) {
-        self.state.store(
-            ThreadRawState::from_raw_parts(state, sleep).into(),
-            Ordering::Relaxed,
-        );
+    fn set_state(self: &Arc<Self>, state: ThreadState) {
+        self.state.store(state as usize, Ordering::Relaxed);
     }
 
     pub fn set_dying(self: &Arc<Self>) {
-        self.set_state(ThreadState::Dying, ThreadSleepReason::None);
+        self.set_state(ThreadState::Dying);
     }
 
     pub fn set_running(self: &Arc<Self>) {
-        self.set_state(ThreadState::Running, ThreadSleepReason::None);
+        self.set_state(ThreadState::Running);
+    }
+
+    pub fn set_sleeping(self: &Arc<Self>) {
+        self.set_state(ThreadState::Sleeping);
     }
 
     pub fn start_user(self: &Arc<Self>) -> Result<(), ErrorType> {
         use crate::sched::userspace_loop;
 
+        self.set_future(userspace_loop(self.clone()))?;
         self.set_running();
-        spawn(
-            Box::into_pin(
-                Box::try_new(userspace_loop(self.clone())).map_err(|_| ErrorType::NoMemory)?,
-            ),
-            self.clone(),
-        )
+        Ok(())
+    }
+
+    fn set_future<F: Future<Output = ()> + Send + 'static>(
+        &self,
+        future: F,
+    ) -> Result<(), ErrorType> {
+        let future = Box::into_pin(Box::try_new(future).map_err(|_| ErrorType::NoMemory)?);
+
+        *self.future.lock() = Some(future);
+        Ok(())
+    }
+
+    pub fn take_future(&self) -> Option<Pin<Box<dyn Future<Output = ()> + Send>>> {
+        self.future.lock().take()
+    }
+
+    pub fn put_future(&self, future: Pin<Box<dyn Future<Output = ()> + Send>>) {
+        let mut slot = self.future.lock();
+
+        assert!(slot.is_none());
+        *slot = Some(future);
     }
 
     fn request_resched(self: &Arc<Self>) {
-        self.set_state(ThreadState::NeedResched, ThreadSleepReason::None);
-
-        // TODO: better move to scheduler
-        self.ticks.store(RR_TICKS, Ordering::Relaxed);
+        self.inner.lock_irqsave().set_flags(ThreadFlag::NeedResched.into());
     }
 
     fn disable_preemtion(self: &Arc<Self>) {
@@ -289,50 +362,46 @@ impl Thread {
             fn poll(self: Pin<&mut Self>, cx: &mut PollContext) -> Poll<Self::Output> {
                 match self.thread.state() {
                     ThreadState::Running => {
-                        Poll::Ready(self.thread.inner.lock().take_context().unwrap())
+                        if self
+                            .thread
+                            .inner
+                            .lock_irqsave()
+                            .check_clear_flags(ThreadFlag::NeedResched.into())
+                            == ThreadFlag::NeedResched.into()
+                        {
+                            cx.waker().wake_by_ref();
+                            return Poll::Pending;
+                        } else {
+                            Poll::Ready(self.thread.inner.lock_irqsave().take_context().unwrap())
+                        }
                     }
-                    ThreadState::NeedResched => {
-                        self.thread.set_running();
-                        cx.waker().wake_by_ref();
-                        Poll::Pending
-                    }
-                    _ => todo!(),
+                    ThreadState::Sleeping => Poll::Pending,
+                    _ => todo!("{:?}", self.thread.state()),
                 }
             }
         }
 
-        match self.state() {
-            ThreadState::Running => self.inner.lock().take_context().unwrap(),
-            ThreadState::NeedResched => {
-                RunnableChecker {
-                    thread: self.clone(),
-                }
-                .await
-            }
-            _ => todo!(),
+        RunnableChecker {
+            thread: self.clone(),
         }
+        .await
+    }
+
+    pub fn wake_pending(self: &Arc<Self>) -> bool {
+        self.inner
+            .lock_irqsave()
+            .check_clear_flags(ThreadFlag::WakePending.into())
+            == ThreadFlag::WakePending.into()
     }
 
     pub fn update_context(self: &Arc<Self>, ctx: Context) {
-        let mut inner = self.inner.lock();
+        let mut inner = self.inner.lock_irqsave();
 
         inner.set_context(ctx)
     }
 
     pub fn tick(self: &Arc<Thread>) {
-        let old = self
-            .ticks
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |x| {
-                if x == 0 {
-                    None
-                } else {
-                    Some(x - 1)
-                }
-            });
-
-        // old.is_err() means thread run out of quantum. When it will be re-enabled thread
-        // will be punished by force reschedule
-        if old.is_err() && self.is_preemtion_enabled() {
+        if self.se().tick() && self.is_preemtion_enabled() {
             self.request_resched();
         }
     }
@@ -342,20 +411,20 @@ impl Thread {
     }
 
     pub fn state(self: &Arc<Thread>) -> ThreadState {
-        ThreadRawState(self.state.load(Ordering::Relaxed)).get_state()
+        self.state.load(Ordering::Relaxed).try_into().unwrap()
     }
 
     pub async fn exit(self: Arc<Thread>) {
         assert!(self.state() == ThreadState::Dying);
 
         let stack = {
-            let inner = self.inner.lock();
+            let inner = self.inner.lock_irqsave();
 
             // This should drop the reference counter to 1 (self)
             self.task().remove_thread(self.id());
 
             // Now thread is dead
-            self.set_state(ThreadState::Dead, ThreadSleepReason::None);
+            self.set_state(ThreadState::Dead);
 
             inner.stack
         };
@@ -365,6 +434,10 @@ impl Thread {
             .vm_free(stack.start(), stack.size)
             .await
             .unwrap();
+    }
+
+    pub fn se<'a>(self: &'a Arc<Self>) -> SpinlockGuard<'a, SchedEntity> {
+        self.se.lock_irqsave()
     }
 
     pub async fn sleep_for(dl: Duration) -> Result<(), ErrorType> {

@@ -45,7 +45,6 @@ impl TimerObject {
             .map_err(|_| ErrorType::NoMemory)?,
         ));
 
-        // loop {}
         Ok(())
     }
 }

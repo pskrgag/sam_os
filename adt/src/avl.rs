@@ -6,6 +6,8 @@ use core::ptr::NonNull;
 
 type NodeRef<T> = NonNull<Node<T>>;
 
+unsafe impl<T: AvlNode + Send> Send for Avl<T> {}
+
 struct Node<T: AvlNode> {
     value: T,
     left: Option<NodeRef<T>>,

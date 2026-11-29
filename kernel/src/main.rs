@@ -2,7 +2,6 @@
 #![no_main]
 #![feature(allocator_ext)]
 #![feature(custom_test_frameworks)]
-#![feature(coroutines, iter_from_coroutine)]
 #![feature(linked_list_cursors)]
 #![allow(unexpected_cfgs)]
 #![allow(dead_code)]
@@ -73,10 +72,11 @@ extern "C" fn start_kernel(prot: &'static loader_protocol::LoaderArg) -> ! {
 
     info!("\n{SAMOS_BANNER}\n");
 
-    sched::spawn(tasks::reaper::init_reaper(), sched::current()).unwrap();
+    sched::run_nonblocking(tasks::reaper::init_reaper());
 
     #[cfg(not(test))]
-    sched::spawn(init_userspace(prot), sched::current()).unwrap();
+    sched::run_nonblocking(init_userspace(prot));
+
 
     #[cfg(test)]
     #[allow(clippy::empty_loop)]

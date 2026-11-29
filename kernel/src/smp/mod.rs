@@ -64,7 +64,7 @@ macro_rules! percpu {
         #[allow(unused_unsafe)]
         unsafe {
             let addr = &$var as *const _ as usize;
-            let diff = addr - linker_var!(sdatapercpu);
+            let diff = addr - rtl::linker_var!(sdatapercpu);
             let per_cpu_addr = ((PER_CPU_BASE.get_unchecked().bits()
                 + current_cpu() * PER_CPU_SIZE.get_unchecked())
                 + diff) as *const u8;
@@ -116,6 +116,13 @@ impl<T> PerCpu<T> {
 
     pub fn per_cpu_var_get_mut(&self) -> &'static mut T {
         percpu_mut!(self.data)
+    }
+
+    pub fn replace(&'static mut self, new: T) -> T {
+        let mut res = new;
+
+        core::mem::swap(self.per_cpu_var_get_mut(), &mut res);
+        res
     }
 
     // SAFETY: caller should know what he is doing, percpu vars are expected to be touched
