@@ -3,7 +3,7 @@ use crate::mm::vmm::vmo::VmObject;
 use crate::object::KernelObjectBase;
 use crate::object::capabilities::{Capability, CapabilityMask};
 use crate::object::handle::Handle;
-use crate::sched::current::get_current;
+use crate::sched::current_task;
 use crate::sync::{Spinlock, WaitQueue};
 use crate::tasks::task::Task;
 use alloc::collections::LinkedList;
@@ -37,7 +37,7 @@ impl Server {
     }
 
     pub fn new() -> Option<Arc<Self>> {
-        let task = get_current().task();
+        let task = current_task();
 
         Arc::try_new(Self {
             base: KernelObjectBase::new(),

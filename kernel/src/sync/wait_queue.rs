@@ -13,7 +13,7 @@ pub struct WaitQueue<T> {
 }
 
 impl<T> WaitQueue<T> {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             data: Spinlock::new(LinkedList::new()),
             waiters: Spinlock::new(Vec::new()),

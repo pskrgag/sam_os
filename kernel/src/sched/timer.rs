@@ -98,9 +98,7 @@ impl TimerQueue {
         let current_tick = sched_ticks();
         let mut cursor = self.queue.cursor_front_mut();
 
-        while let Some(cur) = cursor.current()
-            && cur.dl == current_tick
-        {
+        while let Some(cur) = cursor.current() && cur.dl == current_tick {
             // SAFETY: cursor points to element because of while check
             let cur = unsafe { cursor.remove_current().unwrap_unchecked() };
 

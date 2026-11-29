@@ -26,7 +26,7 @@ pub fn current() -> Arc<Thread> {
 
 #[inline]
 pub fn current_task() -> Arc<Task> {
-    current().task()
+    current().task().clone()
 }
 
 pub struct Scheduler {

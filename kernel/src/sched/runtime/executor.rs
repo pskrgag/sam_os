@@ -1,6 +1,7 @@
 use super::run_queue::RunQueue;
 use super::task::Task;
-use crate::tasks::thread::Thread;
+use crate::tasks::reaper;
+use crate::tasks::thread::{Thread, ThreadState};
 use alloc::sync::Arc;
 use core::task::{Context, Poll};
 use rtl::error::ErrorType;
@@ -27,23 +28,30 @@ impl Executor {
     pub fn run(&mut self) {
         use crate::sched::current::set_current;
 
-        for task_ref in self.rq.tasks() {
+        let iter = self.rq.tasks();
+
+        for task_ref in iter {
             let mut ctx = Context::from_waker(&task_ref.waker);
             let thread = task_ref.task.thread();
 
-            // info!("Switching to '{}'\n", thread.task().name());
-            set_current(thread.clone());
-            thread.task().vms().switch_to();
+            if thread.state() == ThreadState::Dying {
+                reaper::push_thread(thread.clone());
+                // self.rq.remove_task(task_ref);
+            } else {
+                // info!("Switching to '{}'\n", thread.task().name());
+                set_current(thread.clone());
+                thread.task().vms().switch_to();
 
-            match task_ref.task.poll(&mut ctx) {
-                Poll::Ready(_) => {}
-                Poll::Pending => {
-                    // Noting to do
+                match task_ref.task.poll(&mut ctx) {
+                    Poll::Ready(_) => {}
+                    Poll::Pending => {
+                        // Noting to do
+                    }
                 }
-            }
 
-            // Thread should not return to executor with disabled preemption
-            assert!(thread.is_preemtion_enabled());
+                // Thread should not return to executor with disabled preemption
+                assert!(thread.is_preemtion_enabled());
+            }
         }
     }
 }

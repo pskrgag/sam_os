@@ -43,7 +43,7 @@ impl<T> Vec<T> {
         Ok(Self(res))
     }
 
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self(alloc::vec::Vec::new())
     }
 

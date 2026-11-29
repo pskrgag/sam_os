@@ -6,7 +6,6 @@ use crate::sync::Spinlock;
 use crate::tasks::task::kernel_task;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
-use alloc::sync::Weak;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::task::{Context as PollContext, Poll, Waker};
@@ -74,6 +73,8 @@ pub enum ThreadState {
     Running = 1,
     Sleeping = 2,
     NeedResched = 3,
+    Dying = 4,
+    Dead = 5,
 }
 
 #[derive(PartialEq, Copy, Clone, Debug)]
@@ -97,7 +98,7 @@ impl From<ThreadRawState> for usize {
 
 pub struct Thread {
     id: u16,
-    task: Weak<Task>,
+    task: Arc<Task>,
     preemtion: AtomicUsize,
     inner: Spinlock<ThreadInner>,
     base: KernelObjectBase,
@@ -123,7 +124,7 @@ impl ThreadRawState {
 }
 
 impl Thread {
-    pub async fn new_user(task: Arc<Task>, id: u16) -> Option<Arc<Thread>> {
+    pub async fn new(task: Arc<Task>, id: u16) -> Option<Arc<Thread>> {
         let kernel_stack = kernel_task()
             .vms()
             .vm_allocate(KERNEL_STACK_PAGES * PAGE_SIZE, MappingType::Data, None)
@@ -138,7 +139,7 @@ impl Thread {
             ))),
             ticks: RR_TICKS.into(),
             preemtion: AtomicUsize::new(0),
-            task: Arc::downgrade(&task),
+            task,
             state: AtomicUsize::new(
                 ThreadRawState::from_raw_parts(ThreadState::Initialized, ThreadSleepReason::None)
                     .into(),
@@ -161,7 +162,7 @@ impl Thread {
             inner: Spinlock::new(ThreadInner::new(MemRange::new(stack_start.into(), 0x50000))),
             ticks: RR_TICKS.into(),
             preemtion: AtomicUsize::new(0),
-            task: Arc::downgrade(&kernel_task()),
+            task: kernel_task().clone(),
             state: AtomicUsize::new(
                 ThreadRawState::from_raw_parts(ThreadState::Running, ThreadSleepReason::None)
                     .into(),
@@ -176,13 +177,37 @@ impl Thread {
         self.id
     }
 
-    pub fn task(&self) -> Arc<Task> {
-        self.task.upgrade().unwrap()
+    pub fn task(&self) -> &Arc<Task> {
+        &self.task
+    }
+
+    pub async fn start_kernel<F: Future<Output = ()> + 'static>(
+        self: &Arc<Thread>,
+        f: F,
+    ) -> Result<(), ErrorType> {
+        let vms = self.task.vms();
+        let user_stack = vms
+            .vm_allocate(USER_THREAD_STACK_PAGES * PAGE_SIZE, MappingType::Data, None)
+            .await
+            .expect("Failed to allocate kernel stack");
+
+        let mut inner = self.inner.lock();
+
+        inner.init_context(
+            VirtAddr::null(),
+            VirtAddr::from(user_stack.bits() + USER_THREAD_STACK_PAGES * PAGE_SIZE),
+            0x0,
+        );
+
+        self.set_running();
+        spawn(
+            Box::into_pin(Box::try_new(f).map_err(|_| ErrorType::NoMemory)?),
+            self.clone(),
+        )
     }
 
     pub async fn init_user(self: &Arc<Thread>, ep: VirtAddr, args: Option<usize>) {
-        let task = self.task.upgrade().unwrap();
-        let vms = task.vms();
+        let vms = self.task.vms();
         let user_stack = vms
             .vm_allocate(USER_THREAD_STACK_PAGES * PAGE_SIZE, MappingType::Data, None)
             .await
@@ -204,11 +229,15 @@ impl Thread {
         );
     }
 
+    pub fn set_dying(self: &Arc<Self>) {
+        self.set_state(ThreadState::Dying, ThreadSleepReason::None);
+    }
+
     pub fn set_running(self: &Arc<Self>) {
         self.set_state(ThreadState::Running, ThreadSleepReason::None);
     }
 
-    pub fn start(self: &Arc<Self>) -> Result<(), ErrorType> {
+    pub fn start_user(self: &Arc<Self>) -> Result<(), ErrorType> {
         use crate::sched::userspace_loop;
 
         self.set_running();
@@ -294,7 +323,11 @@ impl Thread {
         let old = self
             .ticks
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |x| {
-                if x == 0 { None } else { Some(x - 1) }
+                if x == 0 {
+                    None
+                } else {
+                    Some(x - 1)
+                }
             });
 
         // old.is_err() means thread run out of quantum. When it will be re-enabled thread
@@ -310,6 +343,28 @@ impl Thread {
 
     pub fn state(self: &Arc<Thread>) -> ThreadState {
         ThreadRawState(self.state.load(Ordering::Relaxed)).get_state()
+    }
+
+    pub async fn exit(self: Arc<Thread>) {
+        assert!(self.state() == ThreadState::Dying);
+
+        let stack = {
+            let inner = self.inner.lock();
+
+            // This should drop the reference counter to 1 (self)
+            self.task().remove_thread(self.id());
+
+            // Now thread is dead
+            self.set_state(ThreadState::Dead, ThreadSleepReason::None);
+
+            inner.stack
+        };
+
+        kernel_task()
+            .vms()
+            .vm_free(stack.start(), stack.size)
+            .await
+            .unwrap();
     }
 
     pub async fn sleep_for(dl: Duration) -> Result<(), ErrorType> {

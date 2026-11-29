@@ -25,7 +25,11 @@ impl From<LinearAddr> for VirtAddr {
     }
 }
 
-impl VirtAddr {}
+impl VirtAddr {
+    pub fn null() -> Self {
+        Self(0)
+    }
+}
 
 impl<T> From<*const T> for VirtAddr {
     fn from(addr: *const T) -> Self {

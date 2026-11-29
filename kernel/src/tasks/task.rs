@@ -1,12 +1,12 @@
 use super::handle_page::{HandleName, HandlePage};
 use crate::mm::vmm::vms::Vms;
-use crate::object::KernelObjectBase;
 use crate::object::capabilities::CapabilityMask;
 use crate::object::factory_object::FACTORY;
 use crate::object::handle::Handle;
 use crate::object::handle_table::HandleTable;
+use crate::object::KernelObjectBase;
 use crate::sched::{current, current_task};
-use crate::sync::{Mutex, Spinlock, async_mutex::MutexGuard};
+use crate::sync::{async_mutex::MutexGuard, Mutex, Spinlock};
 use crate::tasks::thread::Thread;
 use alloc::collections::LinkedList;
 use alloc::sync::Arc;
@@ -36,7 +36,7 @@ impl TaskInner {
     }
 
     pub fn start(&mut self) -> Result<(), ErrorType> {
-        self.threads.front().unwrap().start()
+        self.threads.front().unwrap().start_user()
     }
 }
 
@@ -114,6 +114,21 @@ impl Task {
         self.inner.lock().start()
     }
 
+    pub async fn start_kernel_thread<F: Future<Output = ()> + 'static>(
+        self: Arc<Self>,
+        f: F,
+    ) -> Result<(), ErrorType> {
+        use core::sync::atomic::{AtomicU16, Ordering};
+
+        static ID_THREAD: AtomicU16 = AtomicU16::new(1);
+
+        let thread = Thread::new(self.clone(), ID_THREAD.fetch_add(1, Ordering::Relaxed))
+            .await
+            .ok_or(ErrorType::NoMemory)?;
+
+        thread.start_kernel(f).await
+    }
+
     pub async fn start(
         self: Arc<Self>,
         ep: VirtAddr,
@@ -123,7 +138,7 @@ impl Task {
 
         static ID_THREAD: AtomicU16 = AtomicU16::new(1);
 
-        let init_thread = Thread::new_user(self.clone(), ID_THREAD.fetch_add(1, Ordering::Relaxed))
+        let init_thread = Thread::new(self.clone(), ID_THREAD.fetch_add(1, Ordering::Relaxed))
             .await
             .ok_or(ErrorType::NoMemory)?;
         let mut handle_page = HandlePage::new(self.clone());
@@ -171,5 +186,19 @@ impl Task {
             .handle_table()
             .await?
             .add(Handle::new(self.vms().clone(), Vms::full_caps())))
+    }
+
+    pub fn remove_thread(self: &Arc<Self>, id: u16) {
+        let mut inner = self.inner.lock();
+
+        inner.threads.extract_if(|x| x.id() == id).for_each(drop);
+    }
+
+    pub fn exit(self: &Arc<Self>) {
+        let inner = self.inner.lock();
+
+        for thread in &inner.threads {
+            thread.set_dying();
+        }
     }
 }

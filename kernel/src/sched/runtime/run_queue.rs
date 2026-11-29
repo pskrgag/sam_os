@@ -15,6 +15,7 @@ pub struct RunQueue {
 pub struct TaskRef {
     pub task: Arc<Task>,
     pub waker: Waker,
+    key: SlabKey,
 }
 
 impl RunQueue {
@@ -40,7 +41,7 @@ impl RunQueue {
         Ok(())
     }
 
-    pub fn tasks(&mut self) -> impl Iterator<Item = TaskRef> {
+    pub fn tasks(&self) -> impl Iterator<Item = TaskRef> {
         core::iter::from_coroutine(
             #[coroutine]
             || loop {
@@ -59,11 +60,17 @@ impl RunQueue {
                         yield TaskRef {
                             task: task.clone(),
                             waker: page.waker(notified),
+                            key: task_idx,
                         };
                     }
                 }
             },
         )
+    }
+
+    pub fn remove_task(&mut self, taskref: TaskRef) {
+        // Drop the allocated value
+        _ = self.slab.remove(taskref.key);
     }
 }
 

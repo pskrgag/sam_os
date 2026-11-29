@@ -73,6 +73,8 @@ extern "C" fn start_kernel(prot: &'static loader_protocol::LoaderArg) -> ! {
 
     info!("\n{SAMOS_BANNER}\n");
 
+    sched::spawn(tasks::reaper::init_reaper(), sched::current()).unwrap();
+
     #[cfg(not(test))]
     sched::spawn(init_userspace(prot), sched::current()).unwrap();
 

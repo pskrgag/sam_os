@@ -1,7 +1,7 @@
 use crate::object::KernelObjectBase;
 use crate::object::capabilities::{Capability, CapabilityMask};
 use crate::object::handle::Handle;
-use crate::sched::current::get_current;
+use crate::sched::current_task;
 use crate::sync::{Spinlock, WaitQueue};
 use alloc::collections::LinkedList;
 use alloc::sync::{Arc, Weak};
@@ -66,7 +66,7 @@ impl Endpoint {
     }
 
     async fn push_message(self: Arc<Self>, msg: Message) -> Result<(), ErrorType> {
-        let sender = get_current().task();
+        let sender = current_task();
         let table = sender.handle_table().await?;
         let mut handles: [Option<Handle>; MESSAGE_HANDLES] = core::array::from_fn(|_| None);
 
