@@ -2,7 +2,6 @@
 #![no_main]
 #![feature(allocator_ext)]
 #![feature(custom_test_frameworks)]
-#![feature(linked_list_cursors)]
 #![allow(unexpected_cfgs)]
 #![allow(dead_code)]
 #![allow(non_upper_case_globals)]

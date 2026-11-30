@@ -1,105 +1,131 @@
-use super::ticks::SYSTEM_TICK;
-use super::ticks::{sched_ticks, SchedTicks};
+use crate::drivers::timer::{SystemTimer, SYSTEM_TIMER};
 use crate::sync::Spinlock;
 use alloc::boxed::Box;
-use alloc::collections::LinkedList;
+use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
+use intrusive_collections::{intrusive_adapter, LinkedList, LinkedListAtomicLink};
 
-struct Timer {
-    cb: Box<dyn Fn() + Send>,
-    dl: SchedTicks,
-    handle: TimerHandle,
+pub struct Timer {
+    link: LinkedListAtomicLink,
+    deadline: AtomicU64, // In nanoseconds
+    cb: Box<dyn Fn() + Send + Sync>,
 }
+
+impl Timer {
+    pub fn new(duration: Duration, cb: Box<dyn Fn() + Send + Sync>) -> Option<Arc<Self>> {
+        Arc::try_new(Timer {
+            link: LinkedListAtomicLink::new(),
+            deadline: AtomicU64::new((SYSTEM_TIMER.since_start() + duration).as_nanos() as _),
+            cb,
+        })
+        .ok()
+    }
+
+    pub fn set_duration(&self, duration: Duration) {
+        assert!(!self.link.is_linked());
+
+        self.deadline.store(
+            (SYSTEM_TIMER.since_start() + duration).as_nanos() as _,
+            Ordering::Relaxed,
+        );
+    }
+
+    pub fn deadline(&self) -> Duration {
+        Duration::from_nanos(self.deadline.load(Ordering::Relaxed))
+    }
+
+    pub fn cancel(self: &Arc<Self>) {
+        TIMER_QUEUE.lock_irqsave().cancel(self)
+    }
+}
+
+intrusive_adapter!(
+    TimerAdapter = Arc<Timer>: Timer {
+        link => LinkedListAtomicLink
+    }
+);
 
 impl PartialEq for Timer {
     fn eq(&self, other: &Self) -> bool {
-        self.dl == other.dl
+        self.deadline().eq(&other.deadline())
     }
 }
 
 impl PartialOrd for Timer {
     fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
-        self.dl.partial_cmp(&other.dl)
+        self.deadline().partial_cmp(&other.deadline())
     }
 }
 
 pub struct TimerQueue {
-    queue: LinkedList<Timer>,
+    queue: LinkedList<TimerAdapter>,
 }
 
 static TIMER_QUEUE: Spinlock<TimerQueue> = Spinlock::new(TimerQueue::new());
 
-pub struct TimerHandle(u64);
-
-impl TimerHandle {
-    fn allocate() -> Self {
-        static TICKET: AtomicU64 = AtomicU64::new(0);
-
-        Self(TICKET.fetch_add(1, Ordering::Relaxed))
-    }
-
-    pub fn cancel(self) {
-        let mut queue = TIMER_QUEUE.lock_irqsave();
-
-        queue.cancel(self);
-    }
-}
-
 impl TimerQueue {
     const fn new() -> Self {
         Self {
-            queue: LinkedList::new(),
+            queue: LinkedList::new(TimerAdapter::new()),
         }
     }
 
-    fn insert(&mut self, mut t: Timer) {
-        let mut cursor = self.queue.cursor_front_mut();
+    fn insert(&mut self, t: Arc<Timer>) {
+        let current_time = SYSTEM_TIMER.since_start();
 
-        while let Some(cur) = cursor.current() && cur < &mut t {
+        // TODO: we need to add some slack here. Inserting a timer whose timeout will come in
+        // say next 5us is not reasonable at all. For now let's keep it that way.
+        if current_time > t.deadline() {
+            (t.cb)();
+            return;
+        }
+
+        let mut cursor = self.queue.cursor_mut();
+        let mut pos = 0;
+        let deadline = t.deadline() - current_time;
+
+        cursor.move_next();
+
+        while let Some(cur) = cursor.get() && cur < &t {
             cursor.move_next();
+            pos += 1;
         }
 
-        cursor.insert_after(t);
+        cursor.insert_after(t.clone());
+
+        if pos == 0 {
+            SYSTEM_TIMER.reprogram(deadline);
+        }
     }
 
-    fn cancel(&mut self, handle: TimerHandle) {
-        let mut cursor = self.queue.cursor_front_mut();
-
-        while let Some(cur) = cursor.current() && cur.handle.0 != handle.0 {
-            cursor.move_next();
+    fn cancel(&mut self, timer: &Arc<Timer>) {
+        // Safe to check, since queue is locked
+        if !timer.link.is_linked() {
+            return;
         }
 
-        cursor.remove_current();
+        unsafe { self.queue.cursor_mut_from_ptr(Arc::as_ptr(timer)).remove() };
     }
 
-    pub fn set_timer(&mut self, dl: Duration, cb: Box<dyn Fn() + Send>) -> TimerHandle {
-        let dl_ms = dl.as_millis() as u64;
-        let tick_ms = SYSTEM_TICK.as_millis() as u64;
-        let rounded = dl_ms.div_ceil(tick_ms) * tick_ms;
-
-        let dl = sched_ticks() + rounded / tick_ms;
-        let handle = TimerHandle::allocate();
-
-        self.insert(Timer {
-            cb,
-            dl,
-            handle: TimerHandle(handle.0),
-        });
-
-        handle
+    pub fn set_timer(&mut self, timer: Arc<Timer>) {
+        self.insert(timer);
     }
 
-    pub fn on_sched_tick(&mut self) {
-        let current_tick = sched_ticks();
-        let mut cursor = self.queue.cursor_front_mut();
+    pub fn on_sched_tick(&mut self) -> Option<Duration> {
+        let current_time = SYSTEM_TIMER.since_start();
+        let mut cursor = self.queue.cursor_mut();
 
-        while let Some(cur) = cursor.current() && cur.dl == current_tick {
+        cursor.move_next();
+
+        while let Some(cur) = cursor.get() && cur.deadline() <= current_time {
             // SAFETY: cursor points to element because of while check
-            let cur = unsafe { cursor.remove_current().unwrap_unchecked() };
+            let cur = unsafe { cursor.remove().unwrap_unchecked() };
 
             (cur.cb)();
         }
+
+        cursor.get().map(|x| x.deadline() - current_time)
     }
 }
 
@@ -109,11 +135,14 @@ pub fn time_since_start() -> Duration {
     crate::arch::timer::SYSTEM_TIMER.since_start()
 }
 
-pub fn set_timer(dl: Duration, cb: Box<dyn Fn() + Send>) -> TimerHandle {
-    TIMER_QUEUE.lock_irqsave().set_timer(dl, cb)
+pub fn set_timer(timer: Arc<Timer>) {
+    TIMER_QUEUE.lock_irqsave().set_timer(timer)
 }
 
 pub fn sched_tick() {
-    super::current().tick();
-    TIMER_QUEUE.lock_irqsave().on_sched_tick()
+    SYSTEM_TIMER.stop();
+
+    if let Some(next) = TIMER_QUEUE.lock_irqsave().on_sched_tick() {
+        SYSTEM_TIMER.reprogram(next);
+    }
 }

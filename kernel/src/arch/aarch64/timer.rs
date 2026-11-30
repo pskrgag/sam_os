@@ -12,7 +12,11 @@ pub static SYSTEM_TIMER: ArmSystemTimer = ArmSystemTimer;
 
 impl SystemTimer for ArmSystemTimer {
     fn enable(&self) {
-        CNTP_CTL_EL0.set(1);
+        CNTP_CTL_EL0.write(CNTP_CTL_EL0::ENABLE::SET + CNTP_CTL_EL0::IMASK::SET);
+    }
+
+    fn stop(&self) {
+        CNTP_CTL_EL0.write(CNTP_CTL_EL0::IMASK::SET + CNTP_CTL_EL0::ENABLE::SET);
     }
 
     fn reprogram(&self, dur: Duration) {
@@ -22,6 +26,7 @@ impl SystemTimer for ArmSystemTimer {
         // ticks per ms
         let ticks_per_ms = cur_freq / 1000;
 
+        CNTP_CTL_EL0.write(CNTP_CTL_EL0::IMASK::CLEAR + CNTP_CTL_EL0::ENABLE::SET);
         CNTP_TVAL_EL0.set(ticks_per_ms * ms);
     }
 

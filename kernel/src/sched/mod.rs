@@ -10,7 +10,6 @@ use schedulers::{fair, SchedEntity, Scheduler};
 
 pub mod current;
 pub mod schedulers;
-pub mod ticks;
 pub mod timer;
 pub mod timer_object;
 

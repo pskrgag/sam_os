@@ -325,8 +325,10 @@ impl Thread {
         *slot = Some(future);
     }
 
-    fn request_resched(self: &Arc<Self>) {
-        self.inner.lock_irqsave().set_flags(ThreadFlag::NeedResched.into());
+    pub fn request_resched(self: &Arc<Self>) {
+        self.inner
+            .lock_irqsave()
+            .set_flags(ThreadFlag::NeedResched.into());
     }
 
     fn disable_preemtion(self: &Arc<Self>) {
@@ -400,12 +402,6 @@ impl Thread {
         inner.set_context(ctx)
     }
 
-    pub fn tick(self: &Arc<Thread>) {
-        if self.se().tick() && self.is_preemtion_enabled() {
-            self.request_resched();
-        }
-    }
-
     pub fn self_yield() {
         crate::sched::current().request_resched();
     }
@@ -441,7 +437,7 @@ impl Thread {
     }
 
     pub async fn sleep_for(dl: Duration) -> Result<(), ErrorType> {
-        use crate::sched::timer::{set_timer, time_since_start};
+        use crate::sched::timer::{set_timer, time_since_start, Timer};
 
         struct Sleep {
             dl: Duration,
@@ -458,12 +454,11 @@ impl Thread {
                 if time_since_start() >= self.dl {
                     Poll::Ready(Ok(()))
                 } else if !self.polled {
-                    set_timer(
-                        self.diff,
-                        alloc::boxed::Box::try_new(move || waker.wake_by_ref())
-                            .map_err(|_| ErrorType::NoMemory)?,
-                    );
+                    let cb = alloc::boxed::Box::try_new(move || waker.wake_by_ref())
+                        .map_err(|_| ErrorType::NoMemory)?;
+                    let timer = Timer::new(self.diff, cb).ok_or(ErrorType::NoMemory)?;
 
+                    _ = set_timer(timer);
                     self.polled = true;
                     Poll::Pending
                 } else {

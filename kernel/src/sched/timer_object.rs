@@ -1,4 +1,4 @@
-use super::timer::{set_timer, TimerHandle};
+use super::timer::{set_timer, Timer};
 use crate::object::KernelObjectBase;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -9,7 +9,7 @@ use rtl::signal::Signal;
 
 pub struct TimerObject {
     base: KernelObjectBase,
-    handle: Spinlock<Option<TimerHandle>>,
+    handle: Spinlock<Option<Arc<Timer>>>,
 }
 
 crate::kernel_object!(TimerObject, Signal::TimerReady.into());
@@ -37,14 +37,15 @@ impl TimerObject {
         self.base.signal_clear(Signal::TimerReady.into());
         assert!(handle.is_none());
 
-        *handle = Some(set_timer(
-            dl,
-            Box::try_new(move || {
-                clone.signal_fire(Signal::TimerReady.into());
-            })
-            .map_err(|_| ErrorType::NoMemory)?,
-        ));
+        let cb = Box::try_new(move || {
+            clone.signal_fire(Signal::TimerReady.into());
+        })
+        .map_err(|_| ErrorType::NoMemory)?;
 
+        let timer = Timer::new(dl, cb).ok_or(ErrorType::NoMemory)?;
+        set_timer(timer.clone());
+
+        *handle = Some(timer);
         Ok(())
     }
 }

@@ -1,22 +1,24 @@
 //! Fair scheduler
 
 use super::{SchedEntity, Scheduler};
-use crate::sched::timer::time_since_start;
+use crate::sched::current::get_current;
+use crate::sched::timer::Timer;
+use crate::sched::timer::{set_timer, time_since_start};
 use crate::sync::spinlock::Spinlock;
 use crate::sync::spinlock::SpinlockGuard;
-use crate::tasks::thread::{Thread};
+use crate::tasks::thread::Thread;
+use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
 use core::cell::LazyCell;
 use core::time::Duration;
 
-const SCHED_LATENCY: Duration = Duration::from_micros(6);
+const SCHED_LATENCY: Duration = Duration::from_millis(6);
 
 pub struct FairEntity {
     priority: u8,
     vrutnime: usize,
     last_start_time: Option<Duration>,
-    slice_end: Option<Duration>,
 }
 
 impl FairEntity {
@@ -25,17 +27,6 @@ impl FairEntity {
             priority,
             vrutnime: 0,
             last_start_time: None,
-            slice_end: None,
-        }
-    }
-
-    pub fn tick(&self) -> bool {
-        if let Some(end) = self.slice_end {
-            let now = time_since_start();
-
-            end < now
-        } else {
-            false
         }
     }
 }
@@ -71,13 +62,9 @@ impl FairScheduler {
         let mut inner = self.inner.lock_irqsave();
         let context = ThreadContext(thread);
         let mut se = context.se();
-        let now = time_since_start();
 
         inner.total_weight += se.priority as usize;
         se.vrutnime = inner.min_vruntime().max(se.vrutnime);
-
-        se.slice_end =
-            Some(now + SCHED_LATENCY * (se.priority as usize / inner.total_weight) as u32);
 
         drop(se);
         inner.queue.insert(context);
@@ -99,11 +86,19 @@ impl FairScheduler {
         let mut inner = self.inner.lock_irqsave();
         let thread = inner.queue.pop_first();
 
+        TIMER.per_cpu_var_get().cancel();
+
         if let Some(ref thread) = thread {
             let mut se = thread.se();
+            let slice = (SCHED_LATENCY * se.priority as u32) / inner.total_weight as u32;
 
             se.last_start_time = Some(time_since_start());
             inner.total_weight -= se.priority as usize;
+
+            // Update the timer
+            let timer = TIMER.per_cpu_var_get();
+            timer.set_duration(slice);
+            set_timer((*timer).clone());
         }
 
         thread.map(|x| x.0)
@@ -136,6 +131,19 @@ pub(crate) static FAIR: Fair = Fair {};
 percpu_global!(
     /// Per-cpu runquque
     static FAIR_QUEUE: LazyCell<FairScheduler> = LazyCell::new(FairScheduler::new);
+);
+
+percpu_global!(
+    /// Per-cpu timer object
+    static TIMER: LazyCell<Arc<Timer>> = LazyCell::new(|| {
+        Timer::new(
+            Duration::from_micros(0),
+            Box::new(|| {
+                get_current().request_resched();
+            }),
+        )
+        .unwrap()
+    });
 );
 
 struct ThreadContext(Arc<Thread>);

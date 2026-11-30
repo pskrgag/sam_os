@@ -9,14 +9,6 @@ pub enum SchedEntity {
     Fair(fair::FairEntity),
 }
 
-impl SchedEntity {
-    pub fn tick(&self) -> bool {
-        match self {
-            Self::Fair(fair) => fair.tick(),
-        }
-    }
-}
-
 pub trait Scheduler {
     /// Adds task to the scheduler
     fn insert(&self, thread: Arc<Thread>);
