@@ -13,6 +13,7 @@ mod dcache;
 mod dir;
 mod file;
 pub mod inode;
+pub mod block;
 
 pub struct Vfs {
     root: Arc<Dentry>,
@@ -27,7 +28,7 @@ impl Vfs {
     /// Creates new VFS with specified root device
     pub async fn new<S: AsRef<str>>(blk: BlkDev, fs: S) -> Result<Self, ErrorType> {
         let sb = match fs.as_ref() {
-            "fat32" => crate::fs::fat32::Fat32::try_mount(blk).await?,
+            "fat32" => crate::fs::fat32::Fat32::try_mount(block::BlockDevice::new(blk).await?).await?,
             _ => panic!("Unknown FS"),
         };
         let s = Self {

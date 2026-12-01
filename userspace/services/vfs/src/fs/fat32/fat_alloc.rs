@@ -1,7 +1,8 @@
 //! FAT entries allocator
 
 use super::fat::FatEntry;
-use super::sb::{BlockDevice, Cluster, Sector};
+use super::sb::{Cluster, Sector};
+use crate::vfs::block::BlockDevice;
 use adt::BitAllocator;
 use alloc::vec::Vec;
 use rtl::error::ErrorType;
@@ -46,7 +47,7 @@ impl FatAlloc {
         for i in 0..fat_length {
             let mut sector = vec![0; 512];
 
-            blk.read_sector(fat_start + i as _, &mut sector).await?;
+            blk.read_sector((fat_start + i as _).into(), &mut sector).await?;
             let fats = unsafe {
                 core::slice::from_raw_parts::<FatEntry>(
                     sector.as_ptr() as _,
@@ -71,7 +72,7 @@ impl FatAlloc {
         let fat_sector = self.fat_start + cl[0].0 / Self::fats_per_sector();
         let fat_offset = (cl[0].0 % Self::fats_per_sector()) as usize;
 
-        blk.read_sector(fat_sector, &mut sector).await?;
+        blk.read_sector(fat_sector.into(), &mut sector).await?;
 
         let fats = unsafe {
             core::slice::from_raw_parts_mut::<FatEntry>(
@@ -88,7 +89,7 @@ impl FatAlloc {
             fats[fat_offset] = FatEntry::new_tail();
         }
 
-        blk.write_sector(fat_sector, &sector).await?;
+        blk.write_sector(fat_sector.into(), &sector).await?;
         Ok(())
     }
 
@@ -153,7 +154,7 @@ impl FatAlloc {
             let fat_sector = self.fat_start + iter.0 / Self::fats_per_sector();
             let fat_offset = (iter.0 % Self::fats_per_sector()) as usize;
 
-            blk.read_sector(fat_sector, &mut sector).await?;
+            blk.read_sector(fat_sector.into(), &mut sector).await?;
             let fats = unsafe {
                 core::slice::from_raw_parts::<FatEntry>(
                     sector.as_ptr() as _,

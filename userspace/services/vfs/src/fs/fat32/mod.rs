@@ -1,9 +1,9 @@
 use super::Filesystem;
-use crate::BlkDev;
 use crate::vfs::inode::Inode;
 use alloc::sync::Arc;
 use rtl::error::ErrorType;
 use sb::SuperBlock;
+use crate::vfs::block::BlockDevice;
 
 mod dir;
 mod fat;
@@ -14,8 +14,8 @@ mod sb;
 pub struct Fat32;
 
 impl Filesystem for Fat32 {
-    async fn try_mount(blk: BlkDev) -> Result<Arc<Inode>, ErrorType> {
-        blk.SetBlockSize(512).await?;
+    async fn try_mount(mut blk: BlockDevice) -> Result<Arc<Inode>, ErrorType> {
+        blk.set_block_size(512).await?;
 
         let sb = Arc::new(SuperBlock::from_dev(blk).await?);
 
