@@ -7,8 +7,12 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ops::Add;
 use core::ops::{BitOr, BitOrAssign};
+use hal::address::VirtualAddress;
+use libc::factory::factory;
+use libc::vmm::vms::vms;
 use rokio::mutex::Mutex;
 use rtl::error::ErrorType;
+use rtl::vmm::MappingType;
 
 #[repr(C)]
 #[allow(dead_code)]
@@ -196,16 +200,27 @@ pub(super) struct BlockDevice(BlkDev);
 impl BlockDevice {
     /// Reads one sector of data from the backing block device
     pub async fn read_sector(&self, sector: Sector, to: &mut [u8]) -> Result<(), ErrorType> {
-        let res = self.0.ReadBlock(sector.0).await?;
+        let vmo = factory().create_vm_object_contig(512, MappingType::Data)?;
+        let vmo_map = vms().map_vm_object(&vmo, None, MappingType::Data)?;
 
-        to.copy_from_slice(&res.data);
+        self.0.ReadBlock(sector.0, vmo.handle(), 0).await?;
+
+        unsafe {
+            to.copy_from_slice(vmo_map.as_slice(512));
+        }
+
         Ok(())
     }
 
     /// Writes one sector of data to the backing block device
     pub async fn write_sector(&self, sector: Sector, from: &[u8]) -> Result<(), ErrorType> {
-        self.0.WriteBlock(sector.0, from.to_vec()).await?;
+        let vmo = factory().create_vm_object_contig(512, MappingType::Data)?;
+        let mut vmo_map = vms().map_vm_object(&vmo, None, MappingType::Data)?;
+        let slice = unsafe { vmo_map.as_slice_mut(512) };
 
+        slice.copy_from_slice(from);
+
+        self.0.WriteBlock(sector.0, vmo.handle(), 0).await?;
         Ok(())
     }
 }
@@ -220,8 +235,11 @@ pub(super) struct SuperBlockInner {
 }
 
 impl SuperBlockInner {
-    pub async fn new(blk: BlkDev, fat_start: Sector, fat_length: usize) -> Result<Self, ErrorType> {
-        let blk = BlockDevice(blk);
+    pub async fn new(
+        blk: BlockDevice,
+        fat_start: Sector,
+        fat_length: usize,
+    ) -> Result<Self, ErrorType> {
         let free_clusters = FatAlloc::new(fat_start, fat_length, &blk).await?;
 
         Ok(Self { free_clusters, blk })
@@ -275,8 +293,12 @@ pub struct SuperBlock {
 
 impl SuperBlock {
     pub async fn from_dev(blk: BlkDev) -> Result<Self, ErrorType> {
-        let sb = blk.ReadBlock(0).await?.data;
-        let bpb = FatBiosParamBlock::from_block(&sb)?;
+        let mut sector = [0u8; 512];
+
+        let blk = BlockDevice(blk);
+
+        blk.read_sector(Sector(0), &mut sector).await?;
+        let bpb = FatBiosParamBlock::from_block(&sector)?;
 
         let sectors_per_cluster = bpb.fat_sec_per_clus;
         let cluster_size = 512 * sectors_per_cluster as usize;
@@ -291,8 +313,9 @@ impl SuperBlock {
             root_cluster = bpb.fat32_root_cluster;
 
             let fs_info = bpb.fat32_info_sector;
-            let info = blk.ReadBlock(fs_info as _).await?;
-            let info: &BootFsInfo = data_from_bytes(&info.data);
+
+            blk.read_sector(Sector(fs_info as _), &mut sector).await?;
+            let info: &BootFsInfo = data_from_bytes(&sector);
 
             if info.signature1 != 0x41615252 || info.signature2 != 0x61417272 {
                 println!("Invalid FAT32 signature");

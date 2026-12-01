@@ -5,7 +5,6 @@ use super::regs::SdhciError;
 use super::regs::SdhciIrq;
 use super::regs::{ApplicationOpcode, Command, CommandFlag, NormalOpcode, ResponseU128};
 use alloc::boxed::Box;
-use alloc::vec::Vec;
 use bitvec::field::BitField;
 use core::ptr::NonNull;
 use hal::address::{VirtAddr, VirtualAddress};
@@ -136,17 +135,14 @@ impl SelectedCard<'_> {
         &mut self,
         block_address: u32,
         block_size: u16,
-    ) -> Result<Vec<u8>, ErrorType> {
-        let mut data = Vec::new();
-
+        block: &mut [u8],
+    ) -> Result<(), ErrorType> {
         // Setup block size
         field!(self.sdhci.regs, block_size).write(block_size);
 
         if field!(self.sdhci.regs, block_size).read() as u16 != block_size {
             return Err(ErrorType::InvalidArgument);
         }
-
-        data.resize(block_size as _, 0);
 
         // Set direction to write
         field!(self.sdhci.regs, transfer_mode).write(0x0010);
@@ -164,13 +160,13 @@ impl SelectedCard<'_> {
                 CommandFlag::HasReponse | CommandFlag::DataPresent,
             ))?;
 
-        for chunk in data.chunks_mut(core::mem::size_of::<u32>()) {
+        for chunk in block.chunks_mut(core::mem::size_of::<u32>()) {
             let ch = field!(self.sdhci.regs, buffer_data).read();
 
             chunk.copy_from_slice(&ch.to_ne_bytes());
         }
 
-        Ok(data)
+        Ok(())
     }
 }
 

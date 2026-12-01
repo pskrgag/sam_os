@@ -1,5 +1,4 @@
 use super::sdhci::SdhciIface;
-use alloc::vec::Vec;
 use core::ops::Deref;
 use rtl::error::ErrorType;
 
@@ -7,7 +6,7 @@ pub mod sd;
 
 pub trait Card: Send + Deref<Target = SdhciIface> {
     /// Reads one block of data from the device
-    fn read_block(&mut self, block: u32) -> Result<Vec<u8>, ErrorType>;
+    fn read_block(&mut self, block: u32, data: &mut [u8]) -> Result<(), ErrorType>;
 
     /// Writes one block of data to the device
     fn write_block(&mut self, block: u32, data: &[u8]) -> Result<(), ErrorType>;

@@ -21,6 +21,11 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    fn skip_line(&mut self) {
+        while self.consume() != Some(b'\n') {}
+        self.line += 1;
+    }
+
     fn finish_token(&mut self) -> (&[u8], Location) {
         let start = self.token_start.unwrap();
 
@@ -161,6 +166,18 @@ impl<'a> Lexer<'a> {
                 b':' => {
                     let t = self.finish_token();
                     Some(Token::new(TokenType::Colon, t.0, t.1))
+                }
+                b'/' => {
+                    _ = self.finish_token();
+
+                    if self.start_token() == Some(b'/') {
+                        _ = self.finish_token();
+
+                        self.skip_line();
+                        self.next_token()
+                    } else {
+                        None
+                    }
                 }
                 other => {
                     if other.is_ascii_alphabetic() {

@@ -6,9 +6,12 @@ use bindings_BlkDev::{
     BlkDev, BlkDevRequest, BlkDevResponse, BlockInfo, GetInfoRx, ReadBlockRx, SetBlockSizeRx,
     WriteBlockRx,
 };
+use hal::address::VirtualAddress;
+use libc::vmm::{vm_object::VmObject, vms::vms};
 use rokio::server::Server;
 use rtl::error::ErrorType;
 use rtl::locking::spinlock::Spinlock;
+use rtl::vmm::MappingType;
 
 pub async fn start_server(sdhci: Box<dyn Card>, ns: NameServer) -> Result<(), ErrorType> {
     let server = Server::create()?;
@@ -24,15 +27,50 @@ pub async fn start_server(sdhci: Box<dyn Card>, ns: NameServer) -> Result<(), Er
         async move {
             match req {
                 BlkDevRequest::ReadBlock(value) => {
+                    let vmo = unsafe { VmObject::new(value.vmo) };
+                    let size = vmo.size()?;
                     let mut card = sdhci.lock();
-                    let data = card.read_block(value.blockIdx)?;
+                    let block_size = card.block_size() as usize;
 
-                    Ok(BlkDevResponse::ReadBlock(ReadBlockRx { data }))
+                    if size <= value.vmoOffset {
+                        return Err(ErrorType::InvalidArgument);
+                    }
+
+                    if size - value.vmoOffset < block_size as _ {
+                        return Err(ErrorType::InvalidArgument);
+                    }
+
+                    let mut map = vms().map_vm_object(&vmo, None, MappingType::Data)?;
+                    let data = unsafe { map.as_slice_mut::<u8>(card.block_size() as _) };
+
+                    card.read_block(
+                        value.blockIdx,
+                        &mut data[value.vmoOffset..value.vmoOffset + block_size],
+                    )?;
+
+                    Ok(BlkDevResponse::ReadBlock(ReadBlockRx {}))
                 }
                 BlkDevRequest::WriteBlock(value) => {
+                    let vmo = unsafe { VmObject::new(value.vmo) };
+                    let size = vmo.size()?;
                     let mut card = sdhci.lock();
+                    let block_size = card.block_size() as usize;
 
-                    card.write_block(value.blockIdx, &value.data)?;
+                    if size <= value.vmoOffset {
+                        return Err(ErrorType::InvalidArgument);
+                    }
+
+                    if size - value.vmoOffset < block_size as _ {
+                        return Err(ErrorType::InvalidArgument);
+                    }
+
+                    let mut map = vms().map_vm_object(&vmo, None, MappingType::RoData)?;
+                    let data = unsafe { map.as_slice_mut::<u8>(card.block_size() as _) };
+
+                    card.write_block(
+                        value.blockIdx,
+                        &data[value.vmoOffset..value.vmoOffset + block_size],
+                    )?;
                     Ok(BlkDevResponse::WriteBlock(WriteBlockRx {}))
                 }
                 BlkDevRequest::GetInfo(_) => {

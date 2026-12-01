@@ -3,13 +3,20 @@ package BlkDev;
 type Data = Sequence<U8, 1024>;
 
 struct BlockInfo {
-	USize blockCount;
-	U16 blockSize;
+    USize blockCount;
+    U16 blockSize;
 }
 
 interface BlkDev {
-	GetInfo(out BlockInfo info);
-	ReadBlock(in U32 blockIdx, out Data data);
-	WriteBlock(in U32 blockIdx, in Data data);
-	SetBlockSize(in U16 blockSize);
+    /// Get information about block device
+    GetInfo(out BlockInfo info);
+
+    /// Read one block of data
+    ReadBlock(in U32 blockIdx, in Handle vmo, in USize vmoOffset);
+
+    /// Write one block of data
+    WriteBlock(in U32 blockIdx, in Handle vmo, in USize vmoOffset);
+
+    /// Set block size
+    SetBlockSize(in U16 blockSize);
 }

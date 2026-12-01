@@ -2,7 +2,6 @@ use super::Card;
 use crate::regs::ResponseU128;
 use crate::regs::SdhciError;
 use crate::sdhci::SdhciIface;
-use alloc::vec::Vec;
 use bitvec::field::BitField;
 use core::ops::Deref;
 use rtl::error::ErrorType;
@@ -62,11 +61,11 @@ impl Deref for SDCard {
 }
 
 impl Card for SDCard {
-    fn read_block(&mut self, block: u32) -> Result<Vec<u8>, ErrorType> {
+    fn read_block(&mut self, block: u32, data: &mut [u8]) -> Result<(), ErrorType> {
         let block_size = self.block_size();
 
         self.iface
-            .with_selected_card(|mut card| card.read_block(block, block_size))
+            .with_selected_card(|mut card| card.read_block(block, block_size, data))
     }
 
     fn write_block(&mut self, block: u32, data: &[u8]) -> Result<(), ErrorType> {
