@@ -6,7 +6,6 @@ use bindings_BlkDev::{
     BlkDev, BlkDevRequest, BlkDevResponse, BlockInfo, GetInfoRx, ReadBlockRx, SetBlockSizeRx,
     WriteBlockRx,
 };
-use hal::address::VirtualAddress;
 use libc::vmm::{vm_object::VmObject, vms::vms};
 use rokio::server::Server;
 use rtl::error::ErrorType;

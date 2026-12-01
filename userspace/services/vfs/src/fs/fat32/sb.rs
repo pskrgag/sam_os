@@ -7,7 +7,6 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ops::Add;
 use core::ops::{BitOr, BitOrAssign};
-use hal::address::VirtualAddress;
 use libc::factory::factory;
 use libc::vmm::vms::vms;
 use rokio::mutex::Mutex;

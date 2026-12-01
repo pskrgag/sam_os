@@ -7,7 +7,7 @@ use crate::vmm::vms::Vms;
 use crate::vmm::vms::vms;
 use alloc::string::String;
 use alloc::vec::Vec;
-use hal::address::{Address, VirtAddr, VirtualAddress};
+use hal::address::{Address, VirtAddr};
 use hal::arch::{PAGE_MASK, PAGE_SIZE};
 use postcard::from_bytes;
 use rtl::error::ErrorType;
@@ -59,7 +59,6 @@ impl Task {
                 let res = factory().create_vm_object(to_allocate, MappingType::Rwx)?;
 
                 unsafe {
-                    // TODO: unmap
                     let mut va = vms().map_vm_object(&res, None, MappingType::Data)?;
                     let slice = va.as_slice_at_offset_mut::<u8>(
                         phdr.p_filesz as usize,
@@ -86,7 +85,8 @@ impl Task {
 
             load &= !PAGE_MASK;
             vms.map_vm_object(&vmo, Some(VirtAddr::from_bits(load)), tp)
-                .unwrap();
+                .unwrap()
+                .into_raw();
 
             // TODO: dropping vmo would mean freeing pages. These pages are mapped to the new task,
             // so here we leak VMO on purpose, keeping pages around.

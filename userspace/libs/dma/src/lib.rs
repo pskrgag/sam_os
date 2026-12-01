@@ -5,6 +5,7 @@ use core::marker::PhantomData;
 use core::mem::size_of;
 use hal::address::{MemRange, PhysAddr, VirtAddr, VirtualAddress};
 use libc::factory::factory;
+use libc::vmm::mapping::Mapping;
 use libc::vmm::vm_object::VmObject;
 use libc::vmm::vms::vms;
 use rtl::error::ErrorType;
@@ -13,6 +14,7 @@ use rtl::vmm::MappingType;
 pub struct DmaBuffer<T: Copy> {
     va: MemRange<VirtAddr>,
     pa: MemRange<PhysAddr>,
+    _mapping: Mapping<'static>,
     _vmo: VmObject,
     _pd: PhantomData<T>,
 }
@@ -26,8 +28,9 @@ impl<T: Copy> DmaBuffer<T> {
         let pa = vmo.get_phys_info()?;
 
         Ok(Self {
-            va: MemRange::new(va, num_bytes),
+            va: MemRange::new(va.addr(), num_bytes),
             pa: MemRange::new(pa, num_bytes),
+            _mapping: va,
             _vmo: vmo,
             _pd: PhantomData,
         })
@@ -89,13 +92,5 @@ impl<T: Copy> DmaBuffer<T> {
 
             core::arch::asm!("dsb sy");
         }
-    }
-}
-
-impl<T: Copy> Drop for DmaBuffer<T> {
-    fn drop(&mut self) {
-        vms()
-            .vm_free(self.va.start().to_raw_mut(), self.va.size())
-            .unwrap();
     }
 }

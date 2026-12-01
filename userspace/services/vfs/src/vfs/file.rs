@@ -50,13 +50,11 @@ impl OpenFile {
                             file.offset += read;
                             if read != 0 {
                                 let buf = vms().map_vm_object(&vmo, None, MappingType::Data)?;
-                                let address = buf.to_raw::<u8>() as *mut u8;
+                                let address = buf.addr().to_raw::<u8>() as *mut u8;
 
                                 for (index, byte) in data[..read].iter().enumerate() {
                                     unsafe { address.add(index).write_volatile(*byte) };
                                 }
-
-                                vms().vm_free(address, size)?;
                             }
 
                             Ok(FileResponse::Read(ReadRx { read }))
@@ -68,13 +66,11 @@ impl OpenFile {
 
                             if !data.is_empty() {
                                 let buf = vms().map_vm_object(&vmo, None, MappingType::RoData)?;
-                                let address = buf.to_raw::<u8>() as *mut u8;
+                                let address = buf.addr().to_raw::<u8>() as *mut u8;
 
                                 for (index, byte) in data.iter_mut().enumerate() {
                                     *byte = unsafe { address.add(index).read_volatile() };
                                 }
-
-                                vms().vm_free(address, size)?;
                             }
 
                             let mut file = file.lock().await?;

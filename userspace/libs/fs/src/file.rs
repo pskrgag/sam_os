@@ -28,7 +28,6 @@ impl File {
         }
 
         let vmo = factory().create_vm_object(data.len(), MappingType::Data)?;
-        let size = vmo.size()?;
         let read_len = self.file.Read(data.len(), vmo.handle()).await?.read;
 
         if read_len > data.len() {
@@ -36,13 +35,12 @@ impl File {
         }
 
         let buf = vms().map_vm_object(&vmo, None, MappingType::Data)?;
-        let address = buf.to_raw::<u8>() as *mut u8;
+        let address = buf.addr().to_raw::<u8>() as *mut u8;
 
         for (index, byte) in data[..read_len].iter_mut().enumerate() {
             *byte = unsafe { address.add(index).read_volatile() };
         }
 
-        vms().vm_free(address, size)?;
         Ok(read_len)
     }
 
@@ -66,15 +64,14 @@ impl File {
         }
 
         let vmo = factory().create_vm_object(data.len(), MappingType::Data)?;
-        let size = vmo.size()?;
         let buf = vms().map_vm_object(&vmo, None, MappingType::Data)?;
-        let address = buf.to_raw::<u8>() as *mut u8;
+        let address = buf.addr().to_raw::<u8>() as *mut u8;
 
         for (index, byte) in data.iter().enumerate() {
             unsafe { address.add(index).write_volatile(*byte) };
         }
 
-        vms().vm_free(address, size)?;
+        drop(buf);
         let write_len = self.file.Write(data.len(), vmo.handle()).await?.write;
 
         if write_len > data.len() {

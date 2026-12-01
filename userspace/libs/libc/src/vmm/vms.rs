@@ -1,5 +1,6 @@
 use crate::handle::Handle;
 use crate::syscalls::Syscall;
+use crate::vmm::mapping::Mapping;
 use crate::vmm::vm_object::VmObject;
 use hal::address::*;
 use rtl::error::ErrorType;
@@ -29,13 +30,16 @@ impl Vms {
         o: &VmObject,
         to: Option<VirtAddr>,
         tp: MappingType,
-    ) -> Result<VirtAddr, ErrorType> {
-        Syscall::vm_map_vmo(
+    ) -> Result<Mapping<'_>, ErrorType> {
+        let size = o.size()?;
+        let address = Syscall::vm_map_vmo(
             &self.h,
             o.handle(),
             to.unwrap_or(VirtAddr::from_bits(0)),
             tp,
-        )
+        )?;
+
+        Ok(Mapping::new(self, address, size))
     }
 
     pub fn map_phys(&self, p: MemRange<PhysAddr>) -> Result<VirtAddr, ErrorType> {

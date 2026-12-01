@@ -1,5 +1,6 @@
 // Runtime template embedded privately in generated bindings.
 use libc::factory::factory;
+use libc::vmm::mapping::Mapping;
 use libc::vmm::vm_object::VmObject;
 use libc::vmm::vms::vms;
 use rokio::codec::{Decode, Encode, Writer, decode};
@@ -16,8 +17,7 @@ const VERSION: usize = 2;
 
 struct Buffer {
     vm_obj: VmObject,
-    address: usize,
-    size: usize,
+    mapping: Mapping<'static>,
 }
 
 impl Buffer {
@@ -28,21 +28,9 @@ impl Buffer {
             return Err(ErrorType::BufferTooSmall);
         }
 
-        let address = vms()
-            .map_vm_object(&vm_obj, None, MappingType::Data)?
-            .into();
+        let mapping = vms().map_vm_object(&vm_obj, None, MappingType::Data)?;
 
-        Ok(Self {
-            vm_obj,
-            address,
-            size,
-        })
-    }
-}
-
-impl Drop for Buffer {
-    fn drop(&mut self) {
-        let _ = vms().vm_free(self.address as *mut u8, self.size);
+        Ok(Self { vm_obj, mapping })
     }
 }
 
@@ -104,8 +92,8 @@ impl Client {
             .checked_add(1)
             .ok_or(ErrorType::InvalidArgument)?;
         let message = {
-            let mut writer =
-                unsafe { Writer::new(channel.buffer.address as *mut u8, channel.request_size) };
+            let address = usize::from(channel.buffer.mapping.addr());
+            let mut writer = unsafe { Writer::new(address as *mut u8, channel.request_size) };
 
             value.encode(&mut writer)?;
             writer.message([CALL, method, channel.sequence, writer.bytes_written(), 0])
@@ -124,7 +112,7 @@ impl Client {
         }
 
         let result = if status == 0 {
-            let address = channel.buffer.address + channel.request_size;
+            let address = usize::from(channel.buffer.mapping.addr()) + channel.request_size;
             Ok(unsafe { decode(address as *const u8, size, response) }?)
         } else {
             if size != 0 || response.handles.iter().any(Option::is_some) {
@@ -204,11 +192,13 @@ impl Connection {
             return Err(ErrorType::BufferTooBig);
         }
 
-        unsafe { decode(self.channel.buffer.address as *const u8, size, message) }
+        let address = usize::from(self.channel.buffer.mapping.addr());
+
+        unsafe { decode(address as *const u8, size, message) }
     }
 
     pub fn reply<T: Encode>(&mut self, value: &T) -> Result<(), ErrorType> {
-        let address = self.channel.buffer.address + self.channel.request_size;
+        let address = usize::from(self.channel.buffer.mapping.addr()) + self.channel.request_size;
         let mut writer = unsafe { Writer::new(address as *mut u8, self.channel.response_size) };
 
         value.encode(&mut writer)?;
