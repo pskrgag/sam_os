@@ -27,49 +27,26 @@ pub async fn start_server(sdhci: Box<dyn Card>, ns: NameServer) -> Result<(), Er
             match req {
                 BlkDevRequest::ReadBlock(value) => {
                     let vmo = unsafe { VmObject::new(value.vmo) };
-                    let size = vmo.size()?;
                     let mut card = sdhci.lock();
                     let block_size = card.block_size() as usize;
 
-                    if size <= value.vmoOffset {
-                        return Err(ErrorType::InvalidArgument);
-                    }
-
-                    if size - value.vmoOffset < block_size as _ {
-                        return Err(ErrorType::InvalidArgument);
-                    }
-
                     let mut map = vms().map_vm_object(&vmo, None, MappingType::Data)?;
-                    let data = unsafe { map.as_slice_mut::<u8>(card.block_size() as _) };
+                    let data =
+                        unsafe { map.as_slice_at_offset_mut::<u8>(block_size, value.vmoOffset) };
 
-                    card.read_block(
-                        value.blockIdx,
-                        &mut data[value.vmoOffset..value.vmoOffset + block_size],
-                    )?;
+                    card.read_block(value.blockIdx, data)?;
 
                     Ok(BlkDevResponse::ReadBlock(ReadBlockRx {}))
                 }
                 BlkDevRequest::WriteBlock(value) => {
                     let vmo = unsafe { VmObject::new(value.vmo) };
-                    let size = vmo.size()?;
                     let mut card = sdhci.lock();
                     let block_size = card.block_size() as usize;
 
-                    if size <= value.vmoOffset {
-                        return Err(ErrorType::InvalidArgument);
-                    }
+                    let map = vms().map_vm_object(&vmo, None, MappingType::RoData)?;
+                    let data = unsafe { map.as_slice_at_offset::<u8>(block_size, value.vmoOffset) };
 
-                    if size - value.vmoOffset < block_size as _ {
-                        return Err(ErrorType::InvalidArgument);
-                    }
-
-                    let mut map = vms().map_vm_object(&vmo, None, MappingType::RoData)?;
-                    let data = unsafe { map.as_slice_mut::<u8>(card.block_size() as _) };
-
-                    card.write_block(
-                        value.blockIdx,
-                        &data[value.vmoOffset..value.vmoOffset + block_size],
-                    )?;
+                    card.write_block(value.blockIdx, data)?;
                     Ok(BlkDevResponse::WriteBlock(WriteBlockRx {}))
                 }
                 BlkDevRequest::GetInfo(_) => {

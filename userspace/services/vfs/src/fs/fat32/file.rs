@@ -51,14 +51,12 @@ impl FatFileInner {
         let mut size = size;
 
         for cl in first_cluster_idx..=last_cluster_idx.min(self.allocated_clusters.len() - 1) {
-            let mut cluster = vec![0; cluster_size];
             let cluster_range_size = (cluster_size - cluster_offset).min(size);
             let cl = self.allocated_clusters[cl];
+            let mut cluster = sb.read_cluster(cl).await?;
 
-            sb.read_cluster(cl, &mut cluster).await?;
-
-            if f(&mut cluster[cluster_offset..cluster_offset + cluster_range_size]) {
-                sb.write_cluster(cl, &cluster).await?;
+            if f(&mut cluster.as_slice_mut()[cluster_offset..cluster_offset + cluster_range_size]) {
+                cluster.sync().await?;
             }
 
             cluster_offset = 0;

@@ -15,6 +15,9 @@ bitmask = { git = "https://github.com/pskrgag/bitmask.git", default-features = f
 async-trait = "0.1.89"
 adt = { path = "../../../adt" }
 spin = "0.10.0"
+intrusive-collections = "0.10.3"
+hashbrown = "0.17.2"
+scopeguard = { version = "1.2.0", default-features = false }
 
 [build-dependencies]
 ridl = { path = "../../../tools/ridl/" }

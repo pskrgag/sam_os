@@ -1,10 +1,8 @@
 //! Block device abstraction
 
 use crate::BlkDev;
-use libc::factory::factory;
-use libc::vmm::vms::vms;
+use libc::vmm::vm_object::VmObject;
 use rtl::error::ErrorType;
-use rtl::vmm::MappingType;
 
 /// Wrapper for block device
 pub struct BlockDevice {
@@ -24,6 +22,10 @@ impl BlockDevice {
         })
     }
 
+    pub fn block_size(&self) -> usize {
+        self.block_size
+    }
+
     /// Reads one sector of data from the backing block device
     pub async fn set_block_size(&mut self, block_size: u16) -> Result<(), ErrorType> {
         self.dev.SetBlockSize(block_size).await?;
@@ -31,37 +33,33 @@ impl BlockDevice {
         Ok(())
     }
 
-    /// Reads one sector of data from the backing block device
-    pub async fn read_sector(&self, block: u32, to: &mut [u8]) -> Result<(), ErrorType> {
+    /// Reads one sector of data from the backing block to VMO
+    pub async fn read_sector_vmo(
+        &self,
+        block: u32,
+        vmo: &VmObject,
+        offset: usize,
+    ) -> Result<(), ErrorType> {
         if block as usize > self.block_count {
             return Err(ErrorType::InvalidArgument);
         }
 
-        let vmo = factory().create_vm_object_contig(self.block_size, MappingType::Data)?;
-        let vmo_map = vms().map_vm_object(&vmo, None, MappingType::Data)?;
-
-        self.dev.ReadBlock(block, vmo.handle(), 0).await?;
-
-        unsafe {
-            to.copy_from_slice(vmo_map.as_slice(self.block_size));
-        }
-
+        self.dev.ReadBlock(block, vmo.handle(), offset).await?;
         Ok(())
     }
 
-    /// Writes one sector of data to the backing block device
-    pub async fn write_sector(&self, block: u32, from: &[u8]) -> Result<(), ErrorType> {
+    /// Write one sector of data to the backing block from VMO
+    pub async fn write_sector_vmo(
+        &self,
+        block: u32,
+        vmo: &VmObject,
+        offset: usize,
+    ) -> Result<(), ErrorType> {
         if block as usize > self.block_count {
             return Err(ErrorType::InvalidArgument);
         }
 
-        let vmo = factory().create_vm_object_contig(self.block_size, MappingType::Data)?;
-        let mut vmo_map = vms().map_vm_object(&vmo, None, MappingType::Data)?;
-        let slice = unsafe { vmo_map.as_slice_mut(self.block_size) };
-
-        slice.copy_from_slice(from);
-
-        self.dev.WriteBlock(block, vmo.handle(), 0).await?;
+        self.dev.WriteBlock(block, vmo.handle(), offset).await?;
         Ok(())
     }
 }

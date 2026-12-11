@@ -2,8 +2,9 @@
 
 use super::fat::FatEntry;
 use super::sb::{Cluster, Sector};
-use crate::vfs::block::BlockDevice;
+use crate::vfs::block_cache::BlockCache;
 use adt::BitAllocator;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use rtl::error::ErrorType;
 
@@ -21,7 +22,7 @@ impl FatAlloc {
     pub async fn new(
         fat_start: Sector,
         length: usize,
-        blk: &BlockDevice,
+        blk: &Arc<BlockCache>,
     ) -> Result<Self, ErrorType> {
         Self::setup_cache(fat_start, length, blk)
             .await
@@ -40,17 +41,15 @@ impl FatAlloc {
     pub async fn setup_cache(
         fat_start: Sector,
         fat_length: usize,
-        blk: &BlockDevice,
+        blk: &Arc<BlockCache>,
     ) -> Result<BitAllocator, ErrorType> {
         let mut new_cache = BitAllocator::new(512 / core::mem::size_of::<FatEntry>() * fat_length);
 
         for i in 0..fat_length {
-            let mut sector = vec![0; 512];
-
-            blk.read_sector((fat_start + i as _).into(), &mut sector).await?;
+            let sector = blk.get_block((fat_start + i as _).into()).await?;
             let fats = unsafe {
                 core::slice::from_raw_parts::<FatEntry>(
-                    sector.as_ptr() as _,
+                    sector.as_slice().as_ptr() as _,
                     Self::fats_per_sector() as usize,
                 )
             };
@@ -67,16 +66,18 @@ impl FatAlloc {
         Ok(new_cache)
     }
 
-    async fn commit_chain(&mut self, cl: &[Cluster], blk: &BlockDevice) -> Result<(), ErrorType> {
-        let mut sector = vec![0; 512];
+    async fn commit_chain(
+        &mut self,
+        cl: &[Cluster],
+        blk: &Arc<BlockCache>,
+    ) -> Result<(), ErrorType> {
         let fat_sector = self.fat_start + cl[0].0 / Self::fats_per_sector();
         let fat_offset = (cl[0].0 % Self::fats_per_sector()) as usize;
-
-        blk.read_sector(fat_sector.into(), &mut sector).await?;
+        let mut sector = blk.get_block(fat_sector.into()).await?;
 
         let fats = unsafe {
             core::slice::from_raw_parts_mut::<FatEntry>(
-                sector.as_mut_ptr() as _,
+                sector.as_slice_mut().as_mut_ptr() as _,
                 Self::fats_per_sector() as usize,
             )
         };
@@ -89,7 +90,7 @@ impl FatAlloc {
             fats[fat_offset] = FatEntry::new_tail();
         }
 
-        blk.write_sector(fat_sector.into(), &sector).await?;
+        sector.sync().await?;
         Ok(())
     }
 
@@ -97,7 +98,7 @@ impl FatAlloc {
         &mut self,
         start: Option<Cluster>,
         clusters: &[Cluster],
-        blk: &BlockDevice,
+        blk: &Arc<BlockCache>,
     ) -> Result<(), ErrorType> {
         if let Some(start) = start {
             let chain = [start, clusters[0]];
@@ -119,7 +120,7 @@ impl FatAlloc {
         &mut self,
         start: Option<Cluster>,
         num_clusters: usize,
-        blk: &BlockDevice,
+        blk: &Arc<BlockCache>,
     ) -> Result<Vec<Cluster>, ErrorType> {
         let mut res = vec![Cluster::default(); num_clusters];
 
@@ -144,20 +145,18 @@ impl FatAlloc {
     pub async fn lookup_cluster_chain(
         &self,
         start: Cluster,
-        blk: &BlockDevice,
+        blk: &Arc<BlockCache>,
     ) -> Result<Vec<Cluster>, ErrorType> {
         let mut iter = start;
         let mut res = Vec::new();
 
         while {
-            let mut sector = vec![0; 512];
             let fat_sector = self.fat_start + iter.0 / Self::fats_per_sector();
             let fat_offset = (iter.0 % Self::fats_per_sector()) as usize;
-
-            blk.read_sector(fat_sector.into(), &mut sector).await?;
+            let sector = blk.get_block(fat_sector.into()).await?;
             let fats = unsafe {
                 core::slice::from_raw_parts::<FatEntry>(
-                    sector.as_ptr() as _,
+                    sector.as_slice().as_ptr() as _,
                     Self::fats_per_sector() as usize,
                 )
             };

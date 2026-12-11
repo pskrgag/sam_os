@@ -1,6 +1,7 @@
 use super::dir::Fat32Dir;
 use super::fat::FatEntry;
 use super::fat_alloc::FatAlloc;
+use crate::vfs::block_cache::{BlockCache, BlockView};
 use crate::vfs::inode::{Inode, InodeKind};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -8,7 +9,6 @@ use core::ops::Add;
 use core::ops::{BitOr, BitOrAssign};
 use rokio::mutex::Mutex;
 use rtl::error::ErrorType;
-use crate::vfs::block::BlockDevice;
 
 #[repr(C)]
 #[allow(dead_code)]
@@ -202,12 +202,12 @@ pub(super) struct SuperBlockInner {
     /// Free clusters
     free_clusters: FatAlloc,
     /// The device
-    blk: BlockDevice,
+    blk: Arc<BlockCache>,
 }
 
 impl SuperBlockInner {
     pub async fn new(
-        blk: BlockDevice,
+        blk: Arc<BlockCache>,
         fat_start: Sector,
         fat_length: usize,
     ) -> Result<Self, ErrorType> {
@@ -217,13 +217,8 @@ impl SuperBlockInner {
     }
 
     /// Reads one sector of data from the backing block device
-    pub async fn read_sector(&self, sector: Sector, to: &mut [u8]) -> Result<(), ErrorType> {
-        self.blk.read_sector(sector.0, to).await
-    }
-
-    /// Writes one sector of data to the backing block device
-    pub async fn write_sector(&self, sector: Sector, from: &[u8]) -> Result<(), ErrorType> {
-        self.blk.write_sector(sector.0, from).await
+    pub async fn get_block(&self, sector: Sector) -> Result<BlockView, ErrorType> {
+        self.blk.get_block(sector.0).await
     }
 
     pub async fn allocate_clusters(
@@ -263,11 +258,9 @@ pub struct SuperBlock {
 }
 
 impl SuperBlock {
-    pub async fn from_dev(blk: BlockDevice) -> Result<Self, ErrorType> {
-        let mut sector = [0u8; 512];
-
-        blk.read_sector(0, &mut sector).await?;
-        let bpb = FatBiosParamBlock::from_block(&sector)?;
+    pub async fn from_dev(blk: Arc<BlockCache>) -> Result<Self, ErrorType> {
+        let first_block = blk.get_block(0).await?;
+        let bpb = FatBiosParamBlock::from_block(first_block.as_slice())?;
 
         let sectors_per_cluster = bpb.fat_sec_per_clus;
         let cluster_size = 512 * sectors_per_cluster as usize;
@@ -283,8 +276,8 @@ impl SuperBlock {
 
             let fs_info = bpb.fat32_info_sector;
 
-            blk.read_sector(fs_info as _, &mut sector).await?;
-            let info: &BootFsInfo = data_from_bytes(&sector);
+            let fs_info = blk.get_block(fs_info as _).await?;
+            let info: &BootFsInfo = data_from_bytes(fs_info.as_slice());
 
             if info.signature1 != 0x41615252 || info.signature2 != 0x61417272 {
                 println!("Invalid FAT32 signature");
@@ -323,17 +316,11 @@ impl SuperBlock {
         let fats_per_sector = (self.sector_size() / core::mem::size_of::<FatEntry>()) as u32;
         let offset = cluster.0 % fats_per_sector;
         let sector = Sector(self.fat_start.0 + cluster.0 / fats_per_sector);
-        let mut sector_data = [0u8; 512];
-
-        self.inner
-            .lock()
-            .await?
-            .read_sector(sector, &mut sector_data)
-            .await?;
+        let sector = self.inner.lock().await?.get_block(sector).await?;
 
         let fats = unsafe {
             core::slice::from_raw_parts::<FatEntry>(
-                sector_data.as_ptr() as _,
+                sector.as_slice().as_ptr() as _,
                 fats_per_sector as usize,
             )
         };
@@ -354,24 +341,23 @@ impl SuperBlock {
     >(
         self: &Arc<Self>,
         start: Cluster,
-        to: &mut [u8],
         mut f: F,
     ) -> Result<(), ErrorType> {
         let mut start = Some(start);
 
         while let Some(s) = start {
-            self.read_cluster(s, to).await?;
+            let mut cluster = self.read_cluster(s).await?;
 
-            let res = f(to);
+            let res = f(cluster.as_slice_mut());
             match res {
                 CallbackRes::Stop => break,
                 CallbackRes::Continue => {}
                 CallbackRes::StopSync => {
-                    self.write_cluster(s, to).await?;
+                    cluster.sync().await?;
                     break;
                 }
                 CallbackRes::ContinueSync => {
-                    self.write_cluster(s, to).await?;
+                    cluster.sync().await?;
                 }
             }
 
@@ -386,11 +372,7 @@ impl SuperBlock {
         Sector((cluster.0 - 2) * (self.sectors_per_cluster as u32) + self.data_start.0)
     }
 
-    pub async fn read_cluster(
-        self: &Arc<Self>,
-        cluster: Cluster,
-        to: &mut [u8],
-    ) -> Result<(), ErrorType> {
+    pub async fn read_cluster(self: &Arc<Self>, cluster: Cluster) -> Result<BlockView, ErrorType> {
         assert!(cluster.0 >= 2);
         // TODO: fuck off I am too lazy
         assert!(self.cluster_size == 512);
@@ -398,25 +380,8 @@ impl SuperBlock {
         self.inner
             .lock()
             .await?
-            .read_sector(self.cluster_to_sector(cluster), to)
+            .get_block(self.cluster_to_sector(cluster))
             .await
-    }
-
-    pub async fn write_cluster(
-        self: &Arc<Self>,
-        cluster: Cluster,
-        from: &[u8],
-    ) -> Result<(), ErrorType> {
-        assert!(cluster.0 >= 2);
-        // TODO: fuck off I am too lazy
-        assert!(self.cluster_size == 512);
-
-        self.inner
-            .lock()
-            .await?
-            .write_sector(self.cluster_to_sector(cluster), from)
-            .await?;
-        Ok(())
     }
 
     pub fn root(self: &Arc<Self>) -> Arc<Inode> {

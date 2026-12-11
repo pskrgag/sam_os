@@ -38,6 +38,29 @@ impl<'a> Mapping<'a> {
     }
 
     /// # Safety
+    /// The range at the byte offset must satisfy the requirements of as_slice.
+    pub unsafe fn as_slice_at_offset<T>(&self, count: usize, offset: usize) -> &[T] {
+        self.check_range::<T>(count, offset);
+
+        unsafe {
+            core::slice::from_raw_parts(self.address.to_raw::<u8>().add(offset).cast::<T>(), count)
+        }
+    }
+
+    /// # Safety
+    /// The range at the byte offset must satisfy the requirements of as_slice.
+    pub unsafe fn as_slice_mut_at_offset<T>(&self, count: usize, offset: usize) -> &mut [T] {
+        self.check_range::<T>(count, offset);
+
+        unsafe {
+            core::slice::from_raw_parts_mut(
+                self.address.to_raw_mut::<u8>().add(offset).cast::<T>(),
+                count,
+            )
+        }
+    }
+
+    /// # Safety
     /// The mapping must be writable in the current address space and contain
     /// `count` valid, aligned values of T. The caller must ensure exclusive access.
     pub unsafe fn as_slice_mut<T>(&mut self, count: usize) -> &mut [T] {

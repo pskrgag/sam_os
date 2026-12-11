@@ -14,6 +14,7 @@ mod dir;
 mod file;
 pub mod inode;
 pub mod block;
+pub mod block_cache;
 
 pub struct Vfs {
     root: Arc<Dentry>,

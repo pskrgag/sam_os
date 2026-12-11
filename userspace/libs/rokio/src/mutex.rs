@@ -17,7 +17,7 @@ pub struct Mutex<T> {
 }
 
 pub struct MutexGuard<'a, T> {
-    mutex: &'a Mutex<T>,
+    pub(crate) mutex: &'a Mutex<T>,
     value: Option<T>,
 }
 
@@ -57,6 +57,7 @@ impl<'a, T> Future for LockFuture<'a, T> {
             if let Some(id) = current.id.take() {
                 state.waiters.retain(|entry| entry.0 != id);
             }
+
             return Poll::Ready(Ok(MutexGuard {
                 mutex: current.mutex,
                 value: Some(value),
@@ -67,6 +68,7 @@ impl<'a, T> Future for LockFuture<'a, T> {
             Some(id) => id,
             None => {
                 let id = state.next;
+
                 state.next = state.next.checked_add(1).expect("Mutex waiter overflow");
                 current.id = Some(id);
                 id
@@ -113,16 +115,25 @@ impl<T> DerefMut for MutexGuard<'_, T> {
     }
 }
 
-impl<T> Drop for MutexGuard<'_, T> {
-    fn drop(&mut self) {
+impl<T> MutexGuard<'_, T> {
+    pub(crate) unsafe fn unlock(&mut self) {
         let waiters = {
             let mut state = self.mutex.state.lock();
+
             state.value = self.value.take();
             core::mem::take(&mut state.waiters)
         };
 
         for (_, waiter) in waiters {
             waiter.wake();
+        }
+    }
+}
+
+impl<T> Drop for MutexGuard<'_, T> {
+    fn drop(&mut self) {
+        unsafe {
+            self.unlock();
         }
     }
 }

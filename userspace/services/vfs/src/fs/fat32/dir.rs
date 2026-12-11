@@ -166,8 +166,6 @@ impl Fat32Dir {
         idx: usize,
         mut f: F,
     ) -> Result<(), ErrorType> {
-        let mut cluster = vec![0; self.super_block().cluster_size()];
-
         let entries_per_cluster =
             self.super_block().cluster_size() / core::mem::size_of::<FsDirEntry>();
         let cl_idx = idx / entries_per_cluster;
@@ -179,7 +177,7 @@ impl Fat32Dir {
 
         self.inner
             .sb
-            .for_each_allocated_cluster_from(first_cluster, &mut cluster, |data| {
+            .for_each_allocated_cluster_from(first_cluster, |data| {
                 let mut res = CallbackRes::Continue;
 
                 if idx == cl_idx {
@@ -309,7 +307,6 @@ impl Fat32Dir {
         &self,
         mut f: F,
     ) -> Result<(), ErrorType> {
-        let mut cluster = vec![0; self.inner.sb.cluster_size()];
         let mut idx = 0;
         let Some(first_cluster) = self.inner.start else {
             return Ok(());
@@ -317,7 +314,7 @@ impl Fat32Dir {
 
         self.inner
             .sb
-            .for_each_allocated_cluster_from(first_cluster, &mut cluster, |data| {
+            .for_each_allocated_cluster_from(first_cluster, |data| {
                 let len = self.inner.sb.cluster_size() / core::mem::size_of::<FsDirEntry>();
                 let entries = unsafe {
                     core::slice::from_raw_parts_mut(data.as_mut_ptr() as *mut FsDirEntry, len)
