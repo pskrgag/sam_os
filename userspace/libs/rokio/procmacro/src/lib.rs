@@ -33,7 +33,7 @@ pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
     // Build the output, possibly using quasi-quotation
     let expanded = quote! {
         #[libc::main]
-        fn main(handle: Option<Handle>) {
+        fn main(handle: Option<libc::handle::Handle>) {
             rokio::executor::block_on(real_main(handle));
         }
 

@@ -1,0 +1,13 @@
+[package]
+name = "triangle"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+libc = { path = "../../libs/libc" }
+rtl = { path = "../../../rtl/" }
+hal = { path = "../../../hal/" }
+rokio = { path = "../../libs/rokio" }
+
+[build-dependencies]
+ridl = { path = "../../../tools/ridl" }

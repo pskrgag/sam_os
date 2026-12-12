@@ -1,0 +1,11 @@
+package Display;
+
+struct DisplayInfo {
+    USize width;
+    USize heigth;
+}
+
+interface Display {
+    GetFramebuffer(out Handle vmo, out DisplayInfo info);
+}
+

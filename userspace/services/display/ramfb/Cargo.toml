@@ -1,0 +1,16 @@
+[package]
+name = "ramfb"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+libc = { path = "../../../libs/libc" }
+rokio = { path = "../../../libs/rokio" }
+hal = { path = "../../../../hal" }
+rtl = { path = "../../../../rtl/" }
+dma = { path = "../../../libs/dma" }
+fdt = { version = "0.1.5", features = ["pretty-printing"] }
+safe-mmio = "0.2.5"
+
+[build-dependencies]
+ridl = { path = "../../../../tools/ridl" }

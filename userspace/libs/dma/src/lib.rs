@@ -5,6 +5,7 @@ use core::marker::PhantomData;
 use core::mem::size_of;
 use hal::address::{MemRange, PhysAddr, VirtAddr, VirtualAddress};
 use libc::factory::factory;
+use libc::handle::Handle;
 use libc::vmm::mapping::Mapping;
 use libc::vmm::vm_object::VmObject;
 use libc::vmm::vms::vms;
@@ -15,25 +16,37 @@ pub struct DmaBuffer<T: Copy> {
     va: MemRange<VirtAddr>,
     pa: MemRange<PhysAddr>,
     _mapping: Mapping<'static>,
-    _vmo: VmObject,
+    vmo: VmObject,
     _pd: PhantomData<T>,
 }
 
 impl<T: Copy> DmaBuffer<T> {
     pub fn new(entries: usize) -> Result<Self, ErrorType> {
+        Self::new_with_mapping(entries, MappingType::Device)
+    }
+
+    pub fn new_coherent(entries: usize) -> Result<Self, ErrorType> {
+        Self::new_with_mapping(entries, MappingType::Data)
+    }
+
+    fn new_with_mapping(entries: usize, mt: MappingType) -> Result<Self, ErrorType> {
         let num_bytes = size_of::<T>() * entries;
 
-        let vmo = factory().create_vm_object_contig(num_bytes, MappingType::Device)?;
-        let va = vms().map_vm_object(&vmo, None, MappingType::Device)?;
+        let vmo = factory().create_vm_object_contig(num_bytes, mt)?;
+        let va = vms().map_vm_object(&vmo, None, mt)?;
         let pa = vmo.get_phys_info()?;
 
         Ok(Self {
             va: MemRange::new(va.addr(), num_bytes),
             pa: MemRange::new(pa, num_bytes),
             _mapping: va,
-            _vmo: vmo,
+            vmo,
             _pd: PhantomData,
         })
+    }
+
+    pub fn handle(&self) -> &Handle {
+        self.vmo.handle()
     }
 
     pub fn size(&self) -> usize {
